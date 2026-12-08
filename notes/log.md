@@ -77,3 +77,36 @@ pip install -e ".[server]"
 python -m unittest discover -s tests -v
 python -m voicecore transcribe path\to\audio.wav --backend fake --json
 ```
+
+---
+
+## ۲۰۲۶-۱۲-۰۸ — تکمیل باقی‌ماندهٔ فاز ۰
+
+### اضافه‌شده
+
+- اعتبارسنجی رسمی پیام‌ها با `jsonschema` (Draft 2020-12) و پیش‌بارگذاری validator در شروع سرور.
+- `voicecore/bench.py` و دستور `bench`: اندازه‌گیری p50/p95/min/max با warmup.
+- تست‌های `test_schema.py` و `test_bench.py` — مجموع تست‌ها: ۳۱، همه پاس.
+
+### اندازه‌گیری واقعی Shenava (CPU)
+
+| مدت صدا | p50 | p95 | RTF |
+|---------|-----|-----|-----|
+| ۳٫۵۳s | ۱۳۱۰ms | ۱۴۴۲ms | ۰٫۳۷ |
+| ۴٫۸۴s | ۱۰۱۸ms | ۱۱۶۷ms | ۰٫۲۱ |
+
+- رونویسی درست: «سلام این یک آزمایش صدا است».
+- خطای شناخته‌شده: «ضربدر» به «ضربج» تبدیل شد — نیاز به آداپتر ITN/اصلاح واژگان.
+
+### باقی‌مانده (منتقل به فاز ۱)
+
+- [ ] named pipe (ویندوز) / Unix socket (مک و لینوکس)
+- [ ] تست latency خودکار در CI با WAVهای ثابت
+- [ ] آداپتر ITN فارسی برای اصلاح خروجی ASR
+
+### دستورهای تأیید
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python.exe -m voicecore bench audio.wav --backend shenava --model-dir path\to\shenava --iterations 3
+```

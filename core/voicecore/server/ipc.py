@@ -20,6 +20,7 @@ from ..protocol import (
     session_started,
     validate_message,
 )
+from ..protocol.schema import preload_validator
 from ..session import DictationSession, SessionConfig, SessionError
 
 LOG = logging.getLogger("typi3t.ipc")
@@ -57,6 +58,8 @@ class VoiceServer:
             raise RuntimeError(
                 "websockets is required for the server; run: pip install -e '.[server]'"
             ) from exc
+
+        preload_validator()
 
         self._server = await serve(
             self._handle,

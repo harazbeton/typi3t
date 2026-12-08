@@ -9,10 +9,11 @@
 - `audio/` — خواندن WAV، تبدیل به PCM16 mono 16kHz، downmix و resample
 - `text/` — نرمال‌سازی فارسی (ی/ک عربی، اعداد، فاصله، علائم)
 - `asr/` — رابط `Transcriber`، بک‌اند `fake` و آداپتر `shenava`
-- `protocol/` — پیام‌های v1، کدهای خطا و validator
+- `protocol/` — پیام‌های v1، کدهای خطا و اعتبارسنجی JSON Schema (jsonschema)
 - `session.py` — نشست دیکتهٔ batch و محدودیت صدا
+- `bench.py` — سنجش تأخیر (p50/p95) با ترنسیشن واقعی
 - `server/ipc.py` — پل WebSocket محلی با توکن و بررسی Origin
-- `cli.py` — `transcribe` و `serve`
+- `cli.py` — `transcribe`، `serve` و `bench`
 
 ## ماژول‌های برنامه‌ریزی‌شده
 
@@ -40,8 +41,7 @@ core/voicecore/
 ## باقی‌ماندهٔ فاز ۰
 
 1. ترابری named pipe (ویندوز) و Unix socket (مک/لینوکس)
-2. اعتبارسنجی رسمی با JSON Schema (فعلاً validator دستی است)
-3. تست latency با WAVهای ثابت
-4. اتصال `shenava` به مدل واقعی روی دستگاه مرجع
+2. تست latency خودکار در CI با WAVهای ثابت
+3. بهبود دقت Shenava (نمونهٔ «ضربج» → «ضربدر») و آداپتر ITN
 
 جزئیات در [سند معماری](../docs/architecture.md) و [پروتکل v1](../protocol/v1/README.md).

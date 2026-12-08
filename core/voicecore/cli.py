@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import secrets
 import sys
 
@@ -72,6 +73,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     _add_backend_options(serve)
 
+    bench = subparsers.add_parser(
+        "bench",
+        help="measure transcription latency on a WAV file",
+    )
+    bench.add_argument("wav", help="path to a PCM WAV file")
+    _add_backend_options(bench)
+    bench.add_argument("--iterations", type=int, default=5)
+    bench.add_argument("--warmup", type=int, default=1)
+    bench.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -96,6 +107,37 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         print(dumps(final("cli", segment=0, text=text, duration_ms=clip.duration_ms)))
     else:
         print(text)
+    return 0
+
+
+def _cmd_bench(args: argparse.Namespace) -> int:
+    from .bench import run_benchmark
+
+    clip = load_wav(args.wav)
+    transcriber = _make_transcriber(args)
+    try:
+        result = run_benchmark(
+            clip,
+            transcriber,
+            iterations=args.iterations,
+            warmup=args.warmup,
+        )
+    finally:
+        transcriber.close()
+
+    if args.json:
+        print(json.dumps(result.to_dict(), ensure_ascii=False))
+    else:
+        print(
+            "%s: p50=%.1fms p95=%.1fms (audio=%dms) -> %s"
+            % (
+                result.backend,
+                result.p50_ms,
+                result.p95_ms,
+                result.audio_ms,
+                result.text,
+            )
+        )
     return 0
 
 
@@ -139,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_transcribe(args)
         if args.command == "serve":
             return _cmd_serve(args)
+        if args.command == "bench":
+            return _cmd_bench(args)
     except (WavError, AsrUnavailable) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2

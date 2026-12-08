@@ -1,6 +1,6 @@
 # تست‌های typi3t
 
-> وضعیت: **۲۶ تست پاس** — contract، WAV، متن، session، CLI و IPC.
+> وضعیت: **۳۱ تست پاس** — contract، schema، WAV، متن، session، CLI، bench و IPC.
 
 ## اجرا
 

@@ -5,21 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
-PROTOCOL_VERSION = 1
+from .errors import ERRORS, ProtocolError
+from .schema import validate_schema
 
-ERRORS: dict[str, dict[str, Any]] = {
-    "AUTH_FAILED": {"retryable": False, "description": "Authentication failed."},
-    "PROTOCOL_MISMATCH": {"retryable": False, "description": "Unsupported protocol version."},
-    "INVALID_MESSAGE": {"retryable": False, "description": "Malformed or unexpected message."},
-    "AUDIO_DEVICE_LOST": {"retryable": True, "description": "Audio device was lost."},
-    "ASR_UNAVAILABLE": {"retryable": True, "description": "ASR backend is not available."},
-    "ASR_TIMEOUT": {"retryable": True, "description": "ASR backend timed out."},
-    "NETWORK_ERROR": {"retryable": True, "description": "Cloud provider error."},
-    "INJECTION_FAILED": {"retryable": True, "description": "Text injection failed."},
-    "TARGET_SENSITIVE": {"retryable": False, "description": "Target field is sensitive or protected."},
-    "CANCELLED": {"retryable": False, "description": "Cancelled by user."},
-    "RATE_LIMITED": {"retryable": True, "description": "Provider rate limit reached."},
-}
+PROTOCOL_VERSION = 1
 
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "hello": ("client",),
@@ -36,14 +25,6 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "ping": (),
     "pong": (),
 }
-
-
-class ProtocolError(ValueError):
-    """Raised when a protocol message is invalid."""
-
-    def __init__(self, message: str, code: str = "INVALID_MESSAGE") -> None:
-        super().__init__(message)
-        self.code = code
 
 
 def _message(type_: str, **fields: Any) -> dict[str, Any]:
@@ -164,7 +145,7 @@ def validate_message(message: Any) -> dict[str, Any]:
         if not isinstance(message.get("chars"), int):
             raise ProtocolError("chars must be an integer")
 
-    return message
+    return validate_schema(message)
 
 
 def dumps(message: dict[str, Any]) -> str:

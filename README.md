@@ -118,6 +118,21 @@ python -m voicecore transcribe path\to\audio.wav --backend shenava --model-dir p
 
 > بک‌اند `fake` فقط برای تست دودی است؛ برای دیکتهٔ واقعی از `shenava` یا آداپتر ابری (فاز ۲) استفاده می‌شود.
 
+### سنجش تأخیر (latency)
+
+```powershell
+python -m voicecore bench path\to\audio.wav --backend shenava --model-dir path\to\shenava --iterations 3 --json
+```
+
+اندازه‌گیری روی CPU (بدون GPU، warmup=1، مدل Shenava Koochik):
+
+| مدت صدا | p50 | p95 | RTF تقریبی |
+|---------|-----|-----|------------|
+| ۳٫۵ ثانیه | ۱۳۱۰ms | ۱۴۴۲ms | ۰٫۳۷ |
+| ۴٫۸ ثانیه | ۱۰۱۸ms | ۱۱۶۷ms | ۰٫۲۱ |
+
+> اعداد به سخت‌افزار وابسته‌اند؛ فقط برای ثبت مبنای فاز ۰ هستند.
+
 ---
 
 ## رابطه با `persian-voice-conversation`
