@@ -591,20 +591,20 @@ voice-core/
 
 ---
 
-## ۱۵. تصمیمات باز (ADRs)
+## ۱۵. تصمیمات معماری (ADRs)
 
-| شناسه | تصمیم | گزینه‌ها |
-|-------|-------|----------|
-| ADR-001 | زبان هسته | Python (سرعت توسعه) / Rust (کارایی و توزیع) |
-| ADR-002 | IPC | named pipe / Unix socket / WebSocket محلی |
-| ADR-003 | استراتژی ASR | batch اول / streaming اول / ترکیبی |
-| ADR-004 | پوستهٔ ویندوز | Tauri / Electron / native |
-| ADR-005 | روش پیش‌فرض تزریق | SendInput / Clipboard / UIA |
-| ADR-006 | محل رازها | keychain OS / فایل رمزگذاری‌شده |
-| ADR-007 | توزیع مدل | first-run download / bundled |
-| ADR-008 | مجوز پروژه | MIT / Apache-2.0 / proprietary |
+| شناسه | تصمیم | وضعیت | سند |
+|-------|-------|-------|-----|
+| ADR-001 | زبان هسته | پذیرفته‌شده | [001](decisions/001-core-language.md) |
+| ADR-002 | ترابری IPC | پذیرفته‌شده | [002](decisions/002-ipc-transport.md) |
+| ADR-003 | استراتژی ASR | پذیرفته‌شده | [003](decisions/003-asr-strategy.md) |
+| ADR-004 | پوستهٔ ویندوز | پذیرفته‌شده | [004](decisions/004-windows-shell.md) |
+| ADR-005 | تزریق متن | پذیرفته‌شده | [005](decisions/005-text-injection.md) |
+| ADR-006 | ذخیرهٔ رازها | پذیرفته‌شده | [006](decisions/006-secrets.md) |
+| ADR-007 | توزیع مدل‌ها | باز | — |
+| ADR-008 | مجوز پروژه | باز | — |
 
-پیشنهاد اولیه: **Python برای هسته + Tauri برای ویندوز**، با مرزبندی پروتکل تا مهاجرت بعدی به Rust ممکن باشد.
+تصمیمات قطعی: **Python برای هسته + Tauri برای ویندوز**، IPC محلی (named pipe/Unix socket با پل WebSocket برای مرورگر)، ASR ترکیبی، تزریق با UIA/SendInput و رازها در keychain. مرز پروتکل حفظ می‌شود تا مهاجرت بعدی هسته به Rust ممکن باشد.
 
 ---
 
