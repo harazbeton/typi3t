@@ -2,16 +2,34 @@
 
 هر کلاینت یک پوستهٔ نازک است: UI، ضبط صدا و **تزریق متن در برنامهٔ مقصد**.
 
-> وضعیت: **خالی** — هیچ کلاینتی هنوز پیاده‌سازی نشده است.
+> وضعیت: **فاز ۱ در حال اجرا** — کلاینت بومی ویندوز (پایتون) کار می‌کند؛ پوستهٔ Tauri هنوز ساخته نشده است.
 
 ## کلاینت‌ها
 
-| کلاینت | پلتفرم | فناوری پیشنهادی | وضعیت |
-|--------|--------|------------------|-------|
-| `windows-tauri` | ویندوز | Tauri + helper بومی (Rust) | ⬜ |
+| کلاینت | پلتفرم | فناوری | وضعیت |
+|--------|--------|--------|-------|
+| `windows/` | ویندوز | Python + `SendInput` + `sounddevice` | ✅ MVP |
+| `windows-tauri` | ویندوز | Tauri 2 + helper بومی (Rust) | ⬜ (نیازمند Rust + MSVC) |
 | `android-ime` | اندروید | Kotlin + InputMethodService | ⬜ |
 | `browser-ext` | وب | Manifest V3 | ⬜ |
 | `web-demo` | وب | Flask (پورت از پروژهٔ مرجع) | ⬜ |
+
+## کلاینت ویندوز (فاز ۱)
+
+```powershell
+pip install -e "core"                    # هسته
+pip install -e "clients\windows"         # کلاینت + sounddevice
+python -m voicecore serve --port 8765 --token test --backend shenava --model-dir path\to\shenava
+python -m typi3t_client --config path\to\client.json run
+```
+
+- هات‌کی پیش‌فرض `ctrl+alt+space` است و به‌صورت **toggle** کار می‌کند (بار اول شروع ضبط، بار دوم توقف و تزریق).
+- `SendInput` با رویدادهای Unicode کار می‌کند، پس فارسی مستقیماً تایپ می‌شود (بدون کلیپ‌بورد).
+- روش جایگزین: `inject_method = "clipboard"` (ذخیره و بازگردانی کلیپ‌بورد).
+- فیلد رمز (از طریق `EM_GETPASSWORDCHAR`) و secure desktop مسدود می‌شوند.
+- دستورهای عیب‌یابی: `devices`، `selftest`، `inject "متن"`، `once --seconds 3 --inject`.
+
+جزئیات: [windows/README.md](windows/README.md).
 
 ## قاعدهٔ تزریق
 

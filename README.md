@@ -2,7 +2,7 @@
 
 **تایپ صوتی در هر جا.** یک هستهٔ صوتی محلی (local voice core) + کلاینت‌های نازک برای ویندوز، اندروید و وب.
 
-> وضعیت: **فاز ۰ در حال اجرا** — پروتکل v1، اسکلت هسته و CLI آزمایشی آماده‌اند؛ کلاینت‌ها هنوز شروع نشده‌اند.
+> وضعیت: **فاز ۱ در حال اجرا** — هسته، پروتکل v1، CLI و کلاینت بومی ویندوز کار می‌کنند؛ پوستهٔ Tauri و overlay هنوز شروع نشده‌اند.
 
 ---
 
@@ -67,8 +67,8 @@ typi3t/
 
 | فاز | خروجی | وضعیت |
 |-----|-------|-------|
-| ۰ | بازآرایی، پروتکل v1، daemon بدون UI | 🔄 در حال اجرا |
-| ۱ | MVP ویندوز (overlay + دیکته batch) | ⬜ |
+| ۰ | بازآرایی، پروتکل v1، daemon بدون UI | ✅ تمام |
+| ۱ | MVP ویندوز (overlay + دیکته batch) | 🔄 در حال اجرا |
 | ۲ | streaming + نتیجهٔ جزئی + پروفایل per-app | ⬜ |
 | ۳ | اندروید (IME + bubble) | ⬜ |
 | ۴ | افزونهٔ مرورگر | ⬜ |
@@ -132,6 +132,18 @@ python -m voicecore bench path\to\audio.wav --backend shenava --model-dir path\t
 | ۴٫۸ ثانیه | ۱۰۱۸ms | ۱۱۶۷ms | ۰٫۲۱ |
 
 > اعداد به سخت‌افزار وابسته‌اند؛ فقط برای ثبت مبنای فاز ۰ هستند.
+
+### کلاینت ویندوز (فاز ۱)
+
+```powershell
+pip install -e "clients\windows"
+python -m voicecore serve --port 8765 --token test --backend shenava --model-dir path\to\shenava
+python -m typi3t_client --config path\to\client.json run
+```
+
+- هات‌کی پیش‌فرض `ctrl+alt+space` (toggle) و تزریق با `SendInput`.
+- عیب‌یابی: `python -m typi3t_client selftest`
+- جزئیات: [clients/windows/README.md](clients/windows/README.md)
 
 ---
 

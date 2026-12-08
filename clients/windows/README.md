@@ -1,0 +1,113 @@
+# کلاینت ویندوز typi3t
+
+کلاینت بومی ویندوز برای فاز ۱: هات‌کی سراسری، ضبط میکروفن، ارسال به هسته و تزریق متن با `SendInput`.
+
+> وضعیت: **MVP کارکننده** — مسیر کامل میکروفن → Shenava → تزریق تست شده است. Overlay و tray هنوز نیستند.
+
+## نصب
+
+```powershell
+cd C:\path\to\typi3t
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[server]"
+pip install -e "clients\windows"
+```
+
+## پیکربندی
+
+فایل پیش‌فرض: `%APPDATA%\typi3t\client.json`
+
+```powershell
+python -m typi3t_client config --init     # ساخت فایل پیش‌فرض
+python -m typi3t_client config            # نمایش مقدارها
+```
+
+```json
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "token": "test",
+  "hotkey": "ctrl+alt+space",
+  "language": "fa",
+  "sample_rate": 16000,
+  "device": null,
+  "inject_method": "sendinput",
+  "max_seconds": 120.0,
+  "show_partial": false
+}
+```
+
+> گزینه‌های `--config` باید **قبل** از نام دستور بیایند: `python -m typi3t_client --config path run`
+
+## اجرا
+
+۱. هسته را بالا بیاور (یک ترمینال جدا):
+
+```powershell
+python -m voicecore serve --port 8765 --token test --backend shenava --model-dir "C:\path\to\shenava"
+```
+
+۲. کلاینت را اجرا کن:
+
+```powershell
+python -m typi3t_client run
+```
+
+خروجی موفق:
+
+```text
+core: 0.1.0 (capabilities: batch, dictation, assistant)
+READY hotkey=ctrl+alt+space core=127.0.0.1:8765 inject=sendinput
+press the hotkey to start/stop dictation, Ctrl+C to quit
+```
+
+هات‌کی را بزن → «recording»؛ دوباره بزن → متن در فیلد فعال تایپ می‌شود.
+
+## دستورهای عیب‌یابی
+
+| دستور | کار |
+|-------|-----|
+| `devices` | فهرست میکروفن‌ها |
+| `selftest` | بررسی ویندوز، sounddevice، میکروفن، SendInput، پیکربندی و هسته |
+| `inject "متن"` | تزریق مستقیم متن به فیلد فعال |
+| `once --seconds 3` | ضبط ۳ ثانیه و چاپ متن |
+| `once --seconds 3 --inject` | ضبط ۳ ثانیه و تزریق متن |
+
+## امنیت
+
+- فیلد رمز با `EM_GETPASSWORDCHAR` تشخیص داده و مسدود می‌شود.
+- وقتی هیچ پنجرهٔ فعالی نیست (secure desktop/UAC)، تزریق رد می‌شود.
+- روش `clipboard` کلیپ‌بورد قبلی را بعد از نیم‌ثانیه برمی‌گرداند.
+- هیچ صدایی روی دیسک ذخیره نمی‌شود؛ بافر فقط در حافظه است.
+
+## محدودیت‌های فعلی
+
+- اتصال به هسته فقط WebSocket loopback است؛ named pipe در فاز ۱ بعدی.
+- هر توقف، اتصال تازه می‌سازد (batch)؛ streaming در فاز ۲.
+- بدون overlay/tray؛ وضعیت فقط در ترمینال دیده می‌شود.
+- هات‌کی به‌صورت toggle است، نه push-to-talk.
+- پوستهٔ Tauri نیازمند نصب Rust و MSVC Build Tools است و هنوز ساخته نشده.
+
+## تست
+
+```powershell
+cd C:\path\to\typi3t
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+# تست واقعی SendInput (یک پنجرهٔ Tk باز می‌کند):
+$env:TYPI3T_LIVE_INJECT="1"
+.venv\Scripts\python.exe -m unittest tests.test_client_inject_live -v
+```
+
+## ساختار
+
+```text
+typi3t_client/
+├─ cli.py       # دستورها
+├─ app.py       # ماشین حالت toggle
+├─ capture.py   # ضبط میکروفن (sounddevice)
+├─ inject.py    # SendInput / کلیپ‌بورد / تشخیص فیلد حساس
+├─ hotkey.py    # RegisterHotKey سراسری
+├─ ipc.py       # کلاینت WebSocket پروتکل v1
+└─ config.py    # client.json
+```

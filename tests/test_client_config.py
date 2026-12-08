@@ -1,0 +1,61 @@
+import sys
+import tempfile
+import unittest
+from dataclasses import asdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "clients" / "windows"))
+
+from typi3t_client.config import (  # noqa: E402
+    ClientConfig,
+    ConfigError,
+    load_config,
+    save_config,
+)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_defaults_when_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_config(Path(tmp) / "missing.json")
+        self.assertEqual(config.hotkey, "ctrl+alt+space")
+        self.assertEqual(config.port, 8765)
+
+    def test_save_and_load_round_trip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested" / "client.json"
+            original = ClientConfig(port=9000, hotkey="ctrl+shift+f9", language="en")
+            saved = save_config(original, path)
+
+            self.assertEqual(saved, path)
+            loaded = load_config(path)
+
+        self.assertEqual(asdict(loaded), asdict(original))
+
+    def test_rejects_unknown_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "client.json"
+            path.write_text('{"port": 9000, "nope": true}', encoding="utf-8")
+            with self.assertRaises(ConfigError) as ctx:
+                load_config(path)
+        self.assertIn("nope", str(ctx.exception))
+
+    def test_rejects_bad_port(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(port=70000).validate()
+
+    def test_rejects_unknown_inject_method(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(inject_method="telepathy").validate()
+
+    def test_rejects_invalid_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "client.json"
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(ConfigError):
+                load_config(path)
+
+
+if __name__ == "__main__":
+    unittest.main()

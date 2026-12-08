@@ -1,6 +1,6 @@
 # تست‌های typi3t
 
-> وضعیت: **۳۱ تست پاس** — contract، schema، WAV، متن، session، CLI، bench و IPC.
+> وضعیت: **۷۰ تست پاس + ۱ تست live** — contract، schema، WAV، متن، session، CLI، bench، IPC، کلاینت ویندوز و تزریق.
 
 ## اجرا
 
@@ -8,24 +8,35 @@
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[server]"
+pip install -e "clients\windows"
 python -m unittest discover -s tests -v
 ```
 
-## هرم تست
+## تست تزریق واقعی (اختیاری)
 
-| سطح | هدف | ابزار پیشنهادی |
-|-----|-----|-----------------|
-| Unit | متن، ITN، VAD، config migration | pytest |
-| Contract | پیام‌های پروتکل v1 | golden files + JSON Schema |
-| Integration | ASR و injector جعلی | pytest + fake adapters |
-| Latency | partial/final p50/p95 | harness با WAVهای ثابت |
-| E2E ویندوز | Notepad/Chrome/VS Code | Playwright + helper |
-| E2E اندروید | IME روی ایمولاتور/دستگاه | UI Automator |
-| E2E وب | افزونه در صفحات | Playwright |
+تست `test_client_inject_live.py` یک پنجرهٔ Tk باز می‌کند و فقط وقتی آن پنجره foreground باشد متن واقعی می‌فرستد؛ در غیر این صورت skip می‌شود.
 
-## قواعد
+```powershell
+$env:TYPI3T_LIVE_INJECT = "1"
+python -m unittest tests.test_client_inject_live -v
+```
 
-- CI نباید به میکروفون، شبکه یا مدل واقعی وابسته باشد؛ از fake استفاده کند.
-- تست حریم خصوصی: تزریق در فیلد رمز باید رد شود.
-- تست فوکوس: پنجرهٔ مقصد نباید فوکوس را از دست بدهد.
-- آستانهٔ regression کیفیت فارسی: بیش از ۵٪ بدتر شدن = شکست.
+## پوشش
+
+| فایل | موضوع |
+|------|-------|
+| `test_protocol.py` | پیام‌های v1 و validator |
+| `test_schema.py` | اعتبارسنجی JSON Schema |
+| `test_wav.py` | خواندن، downmix و resample |
+| `test_text.py` | نرمال‌سازی فارسی |
+| `test_session.py` | نشست دیکته |
+| `test_asr.py` | خطای مدل Shenava |
+| `test_bench.py` | سنجش تأخیر |
+| `test_cli.py` | CLI هسته |
+| `test_ipc.py` | سرور WebSocket |
+| `test_client_config.py` | پیکربندی کلاینت |
+| `test_client_hotkey.py` | تجزیهٔ هات‌کی |
+| `test_client_inject.py` | رویدادهای SendInput و مسدودسازی |
+| `test_client_app.py` | ماشین حالت toggle |
+| `test_client_ipc.py` | کلاینت ↔ سرور واقعی |
+| `test_client_inject_live.py` | تزریق واقعی (gated) |

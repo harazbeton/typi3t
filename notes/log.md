@@ -110,3 +110,46 @@ python -m voicecore transcribe path\to\audio.wav --backend fake --json
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 .venv\Scripts\python.exe -m voicecore bench audio.wav --backend shenava --model-dir path\to\shenava --iterations 3
 ```
+
+---
+
+## ۲۰۲۶-۱۲-۰۸ — فاز ۱: MVP کلاینت ویندوز
+
+### تصمیم اجرایی
+
+Rust و MSVC Build Tools روی دستگاه نصب نیستند؛ بنابراین پوستهٔ Tauri فعلاً قابل build نبود.
+MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا مسیر واقعی دیکته کامل شود؛ Tauri بعد از نصب زنجیرهٔ Rust اضافه می‌شود.
+
+### پیاده‌شده (clients/windows)
+
+- `hotkey.py` — هات‌کی سراسری با RegisterHotKey (toggle)
+- `capture.py` — ضبط میکروفن با sounddevice، PCM16 mono 16kHz، محدودیت مدت
+- `inject.py` — SendInput یونیکد (+ پشتیبانی surrogate)، کلیپ‌بورد با بازگردانی، تشخیص فیلد رمز و secure desktop
+- `ipc.py` — کلاینت WebSocket پروتکل v1 (hello → session.start → audio → stop → final)
+- `app.py` — ماشین حالت toggle و گزارش وضعیت
+- `config.py` — `%APPDATA%\typi3t\client.json`
+- `cli.py` — `run`, `once`, `devices`, `inject`, `selftest`, `config`
+
+### تأیید
+
+- ۷۰ تست پاس (۳۹ تست جدید کلاینت) + ۱ تست live.
+- تست live تزریق واقعی روی پنجرهٔ Tk: متن «typi3t سلام» درست تایپ شد.
+- زنجیرهٔ کامل کلاینت → هستهٔ Shenava با WAV واقعی: «سلام این یک آزمایش صدا است».
+- `typi3t-client selftest` همه موارد PASS.
+- `typi3t-client run` هات‌کی `ctrl+alt+shift+f12` را ثبت کرد و READY داد.
+
+### محدودیت‌های فعلی
+
+- [ ] overlay/tray و نمایش وضعیت ضبط
+- [ ] named pipe به‌جای WebSocket
+- [ ] push-to-talk (نیازمند low-level keyboard hook)
+- [ ] پوستهٔ Tauri (نیازمند Rust + MSVC)
+- [ ] تست میکروفن واقعی به‌صورت خودکار در CI
+
+### دستورهای تأیید
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+.venv\Scripts\python.exe -m voicecore serve --port 8765 --token test --backend shenava --model-dir path\to\shenava
+.venv\Scripts\python.exe -m typi3t_client --config path\to\client.json run
+```
