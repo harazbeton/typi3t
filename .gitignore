@@ -1,0 +1,74 @@
+# --- Secrets / local runtime ---
+.env
+.env.*
+!.env.example
+runtime.json
+*.token
+*.secret
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Node / web ---
+node_modules/
+dist/
+.vite/
+.next/
+coverage/
+*.tsbuildinfo
+playwright-report/
+test-results/
+
+# --- Rust / Tauri ---
+target/
+Cargo.lock.bak
+src-tauri/target/
+
+# --- Android ---
+.gradle/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+captures/
+.externalNativeBuild/
+.cxx/
+
+# --- Models / audio / personal data ---
+models/*
+!models/README.md
+data/
+*.wav
+*.mp3
+*.flac
+*.onnx
+*.pth
+*.bin
+
+# --- Build / packaging ---
+build/
+out/
+release/
+*.msi
+*.exe
+*.dmg
+*.AppImage
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
