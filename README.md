@@ -136,12 +136,14 @@ python -m voicecore bench path\to\audio.wav --backend shenava --model-dir path\t
 ### کلاینت ویندوز (فاز ۱)
 
 ```powershell
-pip install -e "clients\windows"
+pip install -e "clients\windows[ui]"
 python -m voicecore serve --port 8765 --token test --backend shenava --model-dir path\to\shenava
 python -m typi3t_client --config path\to\client.json run
 ```
 
 - هات‌کی پیش‌فرض `ctrl+alt+space` (toggle) و تزریق با `SendInput`.
+- overlay همیشه‌بالا وضعیت ضبط و سطح صدا را نشان می‌دهد؛ tray اختیاری است.
+- خروج: `ctrl+alt+shift+q` یا منوی tray.
 - عیب‌یابی: `python -m typi3t_client selftest`
 - جزئیات: [clients/windows/README.md](clients/windows/README.md)
 

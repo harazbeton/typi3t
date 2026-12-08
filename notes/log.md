@@ -153,3 +153,29 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 .venv\Scripts\python.exe -m voicecore serve --port 8765 --token test --backend shenava --model-dir path\to\shenava
 .venv\Scripts\python.exe -m typi3t_client --config path\to\client.json run
 ```
+
+---
+
+## ۲۰۲۶-۱۲-۰۸ — overlay و tray فاز ۱
+
+### اضافه‌شده
+
+- `overlay.py` — نوار همیشه‌بالا با نقطهٔ وضعیت، زمان ضبط، متن وضعیت و ۱۴ ستون سطح صدا؛ با `WS_EX_NOACTIVATE` فوکوس نمی‌دزدد.
+- `controller.py` — صف thread-safe؛ هات‌کی و tray هیچ‌وقت روی پردازش ASR بلاک نمی‌شوند.
+- `tray.py` — آیکن tray اختیاری با pystray/Pillow (toggle + خروج).
+- سنجش سطح صدا در `capture.py` (`peak_level`, `MicRecorder.level`).
+- هات‌کی خروج `ctrl+alt+shift+q` و پرچم‌های `--no-overlay`, `--no-tray`, `--no-quit-hotkey`.
+- `DictationApp` حالا `last_status`/`last_text` دارد و وضعیت دقیق‌تر (`done`/`error`) منتشر می‌کند.
+
+### تأیید
+
+- ۸۵ تست پاس + ۲ تست live (تزریق و overlay).
+- تست live overlay: حالت‌های recording/processing/done و detail درست اعمال شد.
+- smoke واقعی: `run` با overlay+console و overlay+tray هر دو READY و پایدار.
+
+### باقی‌مانده
+
+- [ ] push-to-talk با low-level keyboard hook
+- [ ] named pipe به‌جای WebSocket
+- [ ] جابه‌جایی overlay و پشتیبانی چند‌مانیتور
+- [ ] پوستهٔ Tauri (نیازمند Rust + MSVC)

@@ -1,6 +1,6 @@
 # تست‌های typi3t
 
-> وضعیت: **۷۰ تست پاس + ۱ تست live** — contract، schema، WAV، متن، session، CLI، bench، IPC، کلاینت ویندوز و تزریق.
+> وضعیت: **۸۵ تست پاس + ۲ تست live** — contract، schema، WAV، متن، session، CLI، bench، IPC، کلاینت ویندوز، overlay و تزریق.
 
 ## اجرا
 
@@ -8,17 +8,21 @@
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[server]"
-pip install -e "clients\windows"
+pip install -e "clients\windows[ui]"
 python -m unittest discover -s tests -v
 ```
 
-## تست تزریق واقعی (اختیاری)
+## تست‌های live (اختیاری)
 
-تست `test_client_inject_live.py` یک پنجرهٔ Tk باز می‌کند و فقط وقتی آن پنجره foreground باشد متن واقعی می‌فرستد؛ در غیر این صورت skip می‌شود.
+- `test_client_inject_live.py` یک پنجرهٔ Tk باز می‌کند و فقط وقتی آن پنجره foreground باشد متن واقعی می‌فرستد؛ در غیر این صورت skip می‌شود.
+- `test_client_overlay_live.py` overlay واقعی را باز می‌کند و وضعیت‌ها را بررسی می‌کند.
 
 ```powershell
 $env:TYPI3T_LIVE_INJECT = "1"
 python -m unittest tests.test_client_inject_live -v
+
+$env:TYPI3T_LIVE_UI = "1"
+python -m unittest tests.test_client_overlay_live -v
 ```
 
 ## پوشش
@@ -39,4 +43,8 @@ python -m unittest tests.test_client_inject_live -v
 | `test_client_inject.py` | رویدادهای SendInput و مسدودسازی |
 | `test_client_app.py` | ماشین حالت toggle |
 | `test_client_ipc.py` | کلاینت ↔ سرور واقعی |
+| `test_client_capture.py` | محاسبهٔ سطح صدا |
+| `test_client_controller.py` | صف thread-safe و وضعیت busy |
+| `test_client_overlay.py` | برچسب/رنگ/زمان overlay |
 | `test_client_inject_live.py` | تزریق واقعی (gated) |
+| `test_client_overlay_live.py` | overlay واقعی (gated) |

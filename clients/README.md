@@ -8,7 +8,7 @@
 
 | کلاینت | پلتفرم | فناوری | وضعیت |
 |--------|--------|--------|-------|
-| `windows/` | ویندوز | Python + `SendInput` + `sounddevice` | ✅ MVP |
+| `windows/` | ویندوز | Python + `SendInput` + `sounddevice` + overlay | ✅ MVP |
 | `windows-tauri` | ویندوز | Tauri 2 + helper بومی (Rust) | ⬜ (نیازمند Rust + MSVC) |
 | `android-ime` | اندروید | Kotlin + InputMethodService | ⬜ |
 | `browser-ext` | وب | Manifest V3 | ⬜ |
@@ -18,15 +18,17 @@
 
 ```powershell
 pip install -e "core"                    # هسته
-pip install -e "clients\windows"         # کلاینت + sounddevice
+pip install -e "clients\windows[ui]"      # کلاینت + sounddevice + tray
 python -m voicecore serve --port 8765 --token test --backend shenava --model-dir path\to\shenava
 python -m typi3t_client --config path\to\client.json run
 ```
 
 - هات‌کی پیش‌فرض `ctrl+alt+space` است و به‌صورت **toggle** کار می‌کند (بار اول شروع ضبط، بار دوم توقف و تزریق).
+- overlay همیشه‌بالا وضعیت ضبط، زمان و سطح صدا را نشان می‌دهد و فوکوس را نمی‌دزدد.
 - `SendInput` با رویدادهای Unicode کار می‌کند، پس فارسی مستقیماً تایپ می‌شود (بدون کلیپ‌بورد).
 - روش جایگزین: `inject_method = "clipboard"` (ذخیره و بازگردانی کلیپ‌بورد).
 - فیلد رمز (از طریق `EM_GETPASSWORDCHAR`) و secure desktop مسدود می‌شوند.
+- خروج: هات‌کی `ctrl+alt+shift+q`، آیکن tray، یا Ctrl+C در حالت بدون overlay.
 - دستورهای عیب‌یابی: `devices`، `selftest`، `inject "متن"`، `once --seconds 3 --inject`.
 
 جزئیات: [windows/README.md](windows/README.md).

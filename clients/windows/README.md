@@ -1,8 +1,8 @@
 # کلاینت ویندوز typi3t
 
-کلاینت بومی ویندوز برای فاز ۱: هات‌کی سراسری، ضبط میکروفن، ارسال به هسته و تزریق متن با `SendInput`.
+کلاینت بومی ویندوز برای فاز ۱: هات‌کی سراسری، ضبط میکروفن، ارسال به هسته، تزریق متن با `SendInput` و **overlay شیشه‌ای وضعیت**.
 
-> وضعیت: **MVP کارکننده** — مسیر کامل میکروفن → Shenava → تزریق تست شده است. Overlay و tray هنوز نیستند.
+> وضعیت: **MVP کارکننده** — مسیر کامل میکروفن → Shenava → تزریق + overlay/tray تست شده است.
 
 ## نصب
 
@@ -11,7 +11,7 @@ cd C:\path\to\typi3t
 python -m venv .venv
 .venv\Scripts\activate
 pip install -e ".[server]"
-pip install -e "clients\windows"
+pip install -e "clients\windows[ui]"   # [ui] فقط برای tray لازم است
 ```
 
 ## پیکربندی
@@ -58,11 +58,19 @@ python -m typi3t_client run
 
 ```text
 core: 0.1.0 (capabilities: batch, dictation, assistant)
-READY hotkey=ctrl+alt+space core=127.0.0.1:8765 inject=sendinput
-press the hotkey to start/stop dictation, Ctrl+C to quit
+READY hotkey=ctrl+alt+space core=127.0.0.1:8765 inject=sendinput ui=overlay quit=ctrl+alt+shift+q
+press the hotkey to start/stop dictation
 ```
 
-هات‌کی را بزن → «recording»؛ دوباره بزن → متن در فیلد فعال تایپ می‌شود.
+هات‌کی را بزن → پنجرهٔ overlay «در حال ضبط» و سطح صدا را نشان می‌دهد؛ دوباره بزن → «در حال تبدیل» و بعد متن در فیلد فعال تایپ می‌شود.
+
+### overlay و tray
+
+- overlay یک نوار کوچک و همیشه‌بالا پایین صفحه است: نقطهٔ وضعیت، متن وضعیت، زمان ضبط و ۱۴ ستون سطح صدا.
+- پنجره با `WS_EX_NOACTIVATE` ساخته می‌شود، پس فوکوس فیلد فعال را نمی‌دزدد و در Alt+Tab دیده نمی‌شود.
+- tray اختیاری است (نیازمند `pystray` + `Pillow`): کلیک → شروع/توقف، منوی «خروج».
+- خروج بدون tray: هات‌کی `ctrl+alt+shift+q`.
+- غیرفعال‌کردن: `run --no-overlay` / `run --no-tray` / `run --no-quit-hotkey`.
 
 ## دستورهای عیب‌یابی
 
@@ -85,8 +93,8 @@ press the hotkey to start/stop dictation, Ctrl+C to quit
 
 - اتصال به هسته فقط WebSocket loopback است؛ named pipe در فاز ۱ بعدی.
 - هر توقف، اتصال تازه می‌سازد (batch)؛ streaming در فاز ۲.
-- بدون overlay/tray؛ وضعیت فقط در ترمینال دیده می‌شود.
 - هات‌کی به‌صورت toggle است، نه push-to-talk.
+- overlay روی مانیتور اصلی و پایین صفحه است (جابه‌جایی/چند‌مانیتور در آینده).
 - پوستهٔ Tauri نیازمند نصب Rust و MSVC Build Tools است و هنوز ساخته نشده.
 
 ## تست
@@ -97,17 +105,23 @@ cd C:\path\to\typi3t
 # تست واقعی SendInput (یک پنجرهٔ Tk باز می‌کند):
 $env:TYPI3T_LIVE_INJECT="1"
 .venv\Scripts\python.exe -m unittest tests.test_client_inject_live -v
+# تست واقعی overlay:
+$env:TYPI3T_LIVE_UI="1"
+.venv\Scripts\python.exe -m unittest tests.test_client_overlay_live -v
 ```
 
 ## ساختار
 
 ```text
 typi3t_client/
-├─ cli.py       # دستورها
-├─ app.py       # ماشین حالت toggle
-├─ capture.py   # ضبط میکروفن (sounddevice)
-├─ inject.py    # SendInput / کلیپ‌بورد / تشخیص فیلد حساس
-├─ hotkey.py    # RegisterHotKey سراسری
-├─ ipc.py       # کلاینت WebSocket پروتکل v1
-└─ config.py    # client.json
+├─ cli.py         # دستورها
+├─ app.py         # ماشین حالت toggle
+├─ controller.py  # صف thread-safe برای هات‌کی/tray
+├─ overlay.py     # پنجرهٔ وضعیت همیشه‌بالا (Tkinter)
+├─ tray.py        # آیکن tray اختیاری (pystray)
+├─ capture.py     # ضبط میکروفن + سطح صدا
+├─ inject.py      # SendInput / کلیپ‌بورد / تشخیص فیلد حساس
+├─ hotkey.py      # RegisterHotKey سراسری
+├─ ipc.py         # کلاینت WebSocket پروتکل v1
+└─ config.py      # client.json
 ```

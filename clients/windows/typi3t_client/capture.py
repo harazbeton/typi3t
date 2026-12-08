@@ -81,6 +81,28 @@ def default_input_device() -> InputDevice | None:
     return None
 
 
+def peak_level(pcm: bytes) -> float:
+    """Return the peak amplitude of PCM16 audio as a 0..1 value."""
+    if not pcm:
+        return 0.0
+    samples = memoryview(pcm)
+    if samples.nbytes % 2:
+        samples = samples[: samples.nbytes - 1]
+    values = samples.cast("h")
+    count = len(values)
+    if not count:
+        return 0.0
+
+    step = max(1, count // 512)
+    peak = 0
+    for index in range(0, count, step):
+        value = values[index]
+        magnitude = -value if value < 0 else value
+        if magnitude > peak:
+            peak = magnitude
+    return peak / 32768.0
+
+
 class MicRecorder:
     """Collect microphone audio in memory until :meth:`stop`."""
 
@@ -109,10 +131,16 @@ class MicRecorder:
         self._recording = False
         self._overflowed = False
         self._status = ""
+        self._level = 0.0
 
     @property
     def recording(self) -> bool:
         return self._recording
+
+    @property
+    def level(self) -> float:
+        """Latest input level as a 0..1 value (updated by the audio callback)."""
+        return self._level
 
     @property
     def duration_seconds(self) -> float:
@@ -135,6 +163,7 @@ class MicRecorder:
         self._frames = 0
         self._overflowed = False
         self._status = ""
+        self._level = 0.0
 
         def callback(indata, frames, _time_info, status) -> None:
             if status:
@@ -154,6 +183,7 @@ class MicRecorder:
                 self._overflowed = True
             self._chunks.append(data)
             self._frames += take
+            self._level = peak_level(data[-2048:])
 
         try:
             self._stream = sd.InputStream(

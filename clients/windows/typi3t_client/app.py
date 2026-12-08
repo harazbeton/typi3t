@@ -35,6 +35,8 @@ class DictationApp:
         self._on_state = on_state
         self._lock = threading.Lock()
         self._recorder: MicRecorder | None = None
+        self.last_status = "idle"
+        self.last_text = ""
 
     def _default_recorder(self) -> MicRecorder:
         return MicRecorder(
@@ -55,6 +57,23 @@ class DictationApp:
             except Exception:  # noqa: BLE001 - state callbacks must not break dictation
                 pass
 
+    def _finish(self, status: str, text: str = "") -> str:
+        self.last_status = status
+        self.last_text = text
+        if status in ("capture_failed", "core_failed", "inject_failed"):
+            self._state("error")
+        elif status == "done":
+            self._state("done")
+        else:
+            self._state("idle")
+        return status
+
+    @property
+    def level(self) -> float:
+        with self._lock:
+            recorder = self._recorder
+        return recorder.level if recorder is not None else 0.0
+
     def toggle(self) -> str:
         """Start recording, or stop and transcribe. Returns a short status code."""
         with self._lock:
@@ -72,10 +91,10 @@ class DictationApp:
                 recorder.start()
             except CaptureError as exc:
                 self._log("[mic] %s" % exc)
-                return "capture_failed"
+                return self._finish("capture_failed")
             except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
                 self._log("[mic] %s" % exc)
-                return "capture_failed"
+                return self._finish("capture_failed")
 
             with self._lock:
                 self._recorder = recorder
@@ -89,14 +108,12 @@ class DictationApp:
             pcm = recorder.stop()
         except CaptureError as exc:
             self._log("[mic] %s" % exc)
-            self._state("idle")
-            return "capture_failed"
+            return self._finish("capture_failed")
 
         seconds = len(pcm) / (2 * self.config.sample_rate) if pcm else 0.0
         if not pcm:
             self._log("[warn] no audio was captured")
-            self._state("idle")
-            return "empty"
+            return self._finish("empty")
 
         self._log("[asr] %.1fs of audio, waiting for the core..." % seconds)
         try:
@@ -108,34 +125,28 @@ class DictationApp:
             )
         except CoreError as exc:
             self._log("[core] %s" % exc)
-            self._state("idle")
-            return "core_failed"
+            return self._finish("core_failed")
         except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
             self._log("[core] %s" % exc)
-            self._state("idle")
-            return "core_failed"
+            return self._finish("core_failed")
 
         text = str(event.get("text") or "").strip()
         elapsed = time.perf_counter() - started
         if not text:
             self._log("[asr] empty transcript (%.1fs)" % elapsed)
-            self._state("idle")
-            return "empty_transcript"
+            return self._finish("empty_transcript")
 
         try:
             injected = self._injector(text, method=self.config.inject_method)
         except InjectionError as exc:
             self._log("[inject] %s" % exc)
-            self._state("idle")
-            return "inject_failed"
+            return self._finish("inject_failed", text)
         except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
             self._log("[inject] %s" % exc)
-            self._state("idle")
-            return "inject_failed"
+            return self._finish("inject_failed", text)
 
         self._log("[ok] %d chars in %.1fs: %s" % (injected, elapsed, text))
-        self._state("idle")
-        return "done"
+        return self._finish("done", text)
 
     def _on_partial(self, message: dict) -> None:
         self._log("[partial] %s" % message.get("text", ""))

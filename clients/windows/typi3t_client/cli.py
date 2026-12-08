@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from . import __version__
 from .app import DictationApp
 from .capture import CaptureError, MicRecorder, default_input_device, list_input_devices
 from .config import ClientConfig, ConfigError, config_path, load_config, save_config
+from .controller import DictationController
 from .hotkey import HotkeyError, HotkeyListener
 from .inject import InjectionError, inject_text
 from .ipc import CoreError, VoiceClient
@@ -160,6 +162,25 @@ def _cmd_once(args: argparse.Namespace) -> int:
     return 0
 
 
+STATUS_STATES = {
+    "done": "done",
+    "recording": "recording",
+    "capture_failed": "error",
+    "core_failed": "error",
+    "inject_failed": "error",
+    "empty": "idle",
+    "empty_transcript": "idle",
+}
+
+STATUS_MESSAGES = {
+    "capture_failed": "میکروفن در دسترس نیست",
+    "core_failed": "اتصال به هسته برقرار نشد",
+    "inject_failed": "تزریق متن ممکن نشد",
+    "empty": "صدایی ضبط نشد",
+    "empty_transcript": "متنی تشخیص داده نشد",
+}
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if os.name != "nt":
         print("error: the run command is only implemented on Windows", file=sys.stderr)
@@ -176,7 +197,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         hello = client.handshake_sync()
     except CoreError as exc:
         print("error: cannot reach the core: %s" % exc, file=sys.stderr)
-        print("hint: start it with: python -m voicecore serve --port %d" % config.port, file=sys.stderr)
+        print(
+            "hint: start it with: python -m voicecore serve --port %d" % config.port,
+            file=sys.stderr,
+        )
         return 1
 
     capabilities = ", ".join((hello.get("server") or {}).get("capabilities", []))
@@ -186,33 +210,108 @@ def _cmd_run(args: argparse.Namespace) -> int:
         flush=True,
     )
 
-    app = DictationApp(config, client=client)
+    stop_event = threading.Event()
+    overlay = None
+    tray = None
 
-    def toggle() -> None:
-        app.toggle()
+    def ui_state(state: str) -> None:
+        if overlay is not None:
+            overlay.show(state)
+        if tray is not None:
+            tray.set_state(state)
 
-    listener = HotkeyListener(config.hotkey, toggle)
+    app = DictationApp(config, client=client, on_state=ui_state, log=print)
+
+    def on_result(status: str, text: str) -> None:
+        if overlay is None:
+            return
+        state = STATUS_STATES.get(status, "idle")
+        detail = text if status == "done" else STATUS_MESSAGES.get(status, "")
+        overlay.show(state, detail)
+
+    controller = DictationController(app, on_result=on_result, log=print)
+
+    if not args.no_overlay:
+        try:
+            from .overlay import Overlay
+
+            overlay = Overlay(level_source=lambda: controller.level)
+        except Exception as exc:  # noqa: BLE001 - overlay is optional
+            print("[ui] overlay disabled: %s" % exc, file=sys.stderr)
+
+    listener = HotkeyListener(config.hotkey, lambda: controller.request_toggle())
+
+    quit_listener = None
+    if not args.no_quit_hotkey:
+        try:
+            quit_listener = HotkeyListener(args.quit_hotkey, lambda: shutdown())
+        except HotkeyError as exc:
+            print("[hotkey] quit hotkey disabled: %s" % exc, file=sys.stderr)
+
+    if not args.no_tray:
+        try:
+            from .tray import start_tray
+
+            tray = start_tray(controller, lambda: shutdown(), log=print)
+        except Exception as exc:  # noqa: BLE001 - tray is optional
+            print("[tray] %s" % exc, file=sys.stderr)
+
+    def shutdown() -> None:
+        if stop_event.is_set():
+            return
+        stop_event.set()
+        for handle in (listener, quit_listener):
+            if handle is not None:
+                try:
+                    handle.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+        controller.shutdown()
+        if tray is not None:
+            tray.stop()
+        if overlay is not None:
+            overlay.close()
+
+    controller.start()
     try:
         listener.start()
     except HotkeyError as exc:
         print("error: %s" % exc, file=sys.stderr)
+        shutdown()
         return 1
 
+    if quit_listener is not None:
+        try:
+            quit_listener.start()
+        except HotkeyError as exc:
+            print("[hotkey] quit hotkey disabled: %s" % exc, file=sys.stderr)
+            quit_listener = None
+
+    ui_label = "overlay" if overlay is not None else "console"
     print(
-        "READY hotkey=%s core=%s:%d inject=%s"
-        % (config.hotkey, config.host, config.port, config.inject_method),
+        "READY hotkey=%s core=%s:%d inject=%s ui=%s quit=%s"
+        % (
+            config.hotkey,
+            config.host,
+            config.port,
+            config.inject_method,
+            ui_label,
+            args.quit_hotkey if quit_listener is not None else "off",
+        ),
         flush=True,
     )
-    print("press the hotkey to start/stop dictation, Ctrl+C to quit", flush=True)
+    print("press the hotkey to start/stop dictation", flush=True)
 
     try:
-        while True:
-            time.sleep(0.5)
+        if overlay is not None:
+            overlay.run()
+        else:
+            while not stop_event.wait(0.5):
+                pass
     except KeyboardInterrupt:
         print("\nstopping")
     finally:
-        listener.stop()
-        app.cancel()
+        shutdown()
     return 0
 
 
@@ -275,6 +374,14 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     run = subparsers.add_parser("run", help="listen for the hotkey and dictate")
+    run.add_argument("--no-overlay", action="store_true", help="do not open the status overlay")
+    run.add_argument("--no-tray", action="store_true", help="do not add a tray icon")
+    run.add_argument(
+        "--quit-hotkey",
+        default="ctrl+alt+shift+q",
+        help="global hotkey that quits the client (default: ctrl+alt+shift+q)",
+    )
+    run.add_argument("--no-quit-hotkey", action="store_true", help="disable the quit hotkey")
     run.set_defaults(func=_cmd_run)
 
     once = subparsers.add_parser("once", help="record N seconds, transcribe, optionally inject")
