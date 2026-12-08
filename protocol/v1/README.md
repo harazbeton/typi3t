@@ -1,6 +1,6 @@
 # پروتکل typi3t — نسخهٔ ۱
 
-وضعیت: **پیش‌نویس (draft)** — هنوز پیاده‌سازی مرجع ندارد.
+وضعیت: **پیاده‌سازی‌شده در پایتون (فاز ۰)** — JSON Schema و نمونه‌ها آماده‌اند؛ ترابری named pipe در فاز ۱ اضافه می‌شود.
 
 این پوشه قرارداد ارتباط کلاینت‌ها با هسته را نگه می‌دارد. مرجع توضیحی کامل، بخش ۶ سند معماری است:
 
@@ -26,13 +26,13 @@
 | Assistant | `assistant.ask`, `answer.text`, `answer.audio` |
 | RPC | `config.get`, `config.patch`, `models.list`, `models.install`, `health.check` |
 
-## فایل‌های برنامه‌ریزی‌شده
+## فایل‌ها
 
 ```text
 v1/
 ├─ control.schema.json      # JSON Schema پیام‌های کنترلی
 ├─ errors.json              # کدهای خطا و retryable
-├─ audio-frame.md           # ساختار فریم binary
+├─ audio-frame.md           # (برنامه‌ریزی‌شده) ساختار فریم binary
 └─ examples/                # نمونه‌های معتبر برای تست contract
 ```
 

@@ -1,6 +1,15 @@
 # تست‌های typi3t
 
-> وضعیت: **خالی** — ساختار تست در فاز ۰ اضافه می‌شود.
+> وضعیت: **۲۶ تست پاس** — contract، WAV، متن، session، CLI و IPC.
+
+## اجرا
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[server]"
+python -m unittest discover -s tests -v
+```
 
 ## هرم تست
 

@@ -1,0 +1,7 @@
+{"v":1,"type":"hello","client":{"name":"example","version":"0.1.0","platform":"win32"}}
+{"v":1,"type":"hello.ok","server":{"version":"0.1.0","capabilities":["batch","dictation","assistant"]}}
+{"v":1,"type":"session.start","session_id":"s-1","mode":"dictation","language":"fa"}
+{"v":1,"type":"session.started","session_id":"s-1"}
+{"v":1,"type":"partial","session_id":"s-1","segment":0,"revision":1,"text":"سلام"}
+{"v":1,"type":"final","session_id":"s-1","segment":0,"text":"سلام، این یک تست است.","duration_ms":1200}
+{"v":1,"type":"inject.report","session_id":"s-1","ok":true,"method":"sendinput","chars":24}

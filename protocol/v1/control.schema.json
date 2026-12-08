@@ -1,0 +1,276 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://typi3t.dev/protocol/v1/control.schema.json",
+  "title": "typi3t protocol v1 control messages",
+  "type": "object",
+  "required": ["v", "type"],
+  "properties": {
+    "v": { "const": 1 },
+    "type": { "type": "string" }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/helloOk" },
+    { "$ref": "#/$defs/sessionStart" },
+    { "$ref": "#/$defs/sessionStarted" },
+    { "$ref": "#/$defs/sessionStop" },
+    { "$ref": "#/$defs/cancel" },
+    { "$ref": "#/$defs/cancelled" },
+    { "$ref": "#/$defs/partial" },
+    { "$ref": "#/$defs/final" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/injectReport" },
+    { "$ref": "#/$defs/ping" },
+    { "$ref": "#/$defs/pong" },
+    { "$ref": "#/$defs/configGet" },
+    { "$ref": "#/$defs/configPatch" },
+    { "$ref": "#/$defs/modelsList" },
+    { "$ref": "#/$defs/modelsInstall" },
+    { "$ref": "#/$defs/healthCheck" },
+    { "$ref": "#/$defs/assistantAsk" },
+    { "$ref": "#/$defs/answerText" },
+    { "$ref": "#/$defs/answerAudio" }
+  ],
+  "$defs": {
+    "sessionId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "hello": {
+      "type": "object",
+      "required": ["v", "type", "client"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "hello" },
+        "client": {
+          "type": "object",
+          "required": ["name", "version", "platform"],
+          "properties": {
+            "name": { "type": "string" },
+            "version": { "type": "string" },
+            "platform": { "type": "string" }
+          }
+        }
+      }
+    },
+    "helloOk": {
+      "type": "object",
+      "required": ["v", "type", "server"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "hello.ok" },
+        "server": {
+          "type": "object",
+          "required": ["version", "capabilities"],
+          "properties": {
+            "version": { "type": "string" },
+            "capabilities": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "sessionStart": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "mode"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "session.start" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "mode": { "enum": ["dictation", "assistant"] },
+        "language": { "type": "string" },
+        "audio": {
+          "type": "object",
+          "properties": {
+            "codec": { "const": "pcm16" },
+            "rate": { "type": "integer", "minimum": 8000 },
+            "channels": { "type": "integer", "minimum": 1 },
+            "frame_ms": { "type": "integer", "minimum": 10 }
+          }
+        }
+      }
+    },
+    "sessionStarted": {
+      "type": "object",
+      "required": ["v", "type", "session_id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "session.started" },
+        "session_id": { "$ref": "#/$defs/sessionId" }
+      }
+    },
+    "sessionStop": {
+      "type": "object",
+      "required": ["v", "type", "session_id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "session.stop" },
+        "session_id": { "$ref": "#/$defs/sessionId" }
+      }
+    },
+    "cancel": {
+      "type": "object",
+      "required": ["v", "type", "session_id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "cancel" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "reason": { "type": "string" }
+      }
+    },
+    "cancelled": {
+      "type": "object",
+      "required": ["v", "type", "session_id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "cancelled" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "reason": { "type": "string" }
+      }
+    },
+    "partial": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "segment", "revision", "text"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "partial" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "segment": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string" }
+      }
+    },
+    "final": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "segment", "text"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "final" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "segment": { "type": "integer", "minimum": 0 },
+        "text": { "type": "string" },
+        "duration_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["v", "type", "code", "message", "retryable"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "error" },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "retryable": { "type": "boolean" },
+        "session_id": { "$ref": "#/$defs/sessionId" }
+      }
+    },
+    "injectReport": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "ok", "method", "chars"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "inject.report" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "ok": { "type": "boolean" },
+        "method": { "type": "string" },
+        "chars": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ping": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "ping" }
+      }
+    },
+    "pong": {
+      "type": "object",
+      "required": ["v", "type"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "pong" }
+      }
+    },
+    "configGet": {
+      "type": "object",
+      "required": ["v", "type", "id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "config.get" },
+        "id": { "type": "string" },
+        "keys": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "configPatch": {
+      "type": "object",
+      "required": ["v", "type", "id", "patch"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "config.patch" },
+        "id": { "type": "string" },
+        "patch": { "type": "object" }
+      }
+    },
+    "modelsList": {
+      "type": "object",
+      "required": ["v", "type", "id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "models.list" },
+        "id": { "type": "string" }
+      }
+    },
+    "modelsInstall": {
+      "type": "object",
+      "required": ["v", "type", "id", "model_id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "models.install" },
+        "id": { "type": "string" },
+        "model_id": { "type": "string" }
+      }
+    },
+    "healthCheck": {
+      "type": "object",
+      "required": ["v", "type", "id"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "health.check" },
+        "id": { "type": "string" }
+      }
+    },
+    "assistantAsk": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "text"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "assistant.ask" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "text": { "type": "string" }
+      }
+    },
+    "answerText": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "text"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "answer.text" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "text": { "type": "string" }
+      }
+    },
+    "answerAudio": {
+      "type": "object",
+      "required": ["v", "type", "session_id", "chunk"],
+      "properties": {
+        "v": { "const": 1 },
+        "type": { "const": "answer.audio" },
+        "session_id": { "$ref": "#/$defs/sessionId" },
+        "chunk": { "type": "string", "contentEncoding": "base64" }
+      }
+    }
+  }
+}

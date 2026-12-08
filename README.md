@@ -2,7 +2,7 @@
 
 **تایپ صوتی در هر جا.** یک هستهٔ صوتی محلی (local voice core) + کلاینت‌های نازک برای ویندوز، اندروید و وب.
 
-> وضعیت: **فاز ۰ — معماری و اسکلت پروژه**. هنوز نسخهٔ اجرایی ندارد.
+> وضعیت: **فاز ۰ در حال اجرا** — پروتکل v1، اسکلت هسته و CLI آزمایشی آماده‌اند؛ کلاینت‌ها هنوز شروع نشده‌اند.
 
 ---
 
@@ -47,13 +47,15 @@ typi3t/
 │  └─ decisions/             # ADRها
 ├─ protocol/
 │  └─ v1/                    # قرارداد IPC (JSON Schema + نمونه‌ها)
-├─ core/                     # هستهٔ بدون UI (Python)
+├─ core/
+│  └─ voicecore/             # هستهٔ بدون UI (Python)
 ├─ clients/
 │  ├─ windows-tauri/
 │  ├─ android-ime/
 │  ├─ browser-ext/
 │  └─ web-demo/
 ├─ tests/                    # contract / latency / e2e
+├─ notes/                    # لاگ تصمیم‌ها و کارهای باقی‌مانده
 └─ README.md
 ```
 
@@ -65,7 +67,7 @@ typi3t/
 
 | فاز | خروجی | وضعیت |
 |-----|-------|-------|
-| ۰ | بازآرایی، پروتکل v1، daemon بدون UI | 🔄 در حال شروع |
+| ۰ | بازآرایی، پروتکل v1، daemon بدون UI | 🔄 در حال اجرا |
 | ۱ | MVP ویندوز (overlay + دیکته batch) | ⬜ |
 | ۲ | streaming + نتیجهٔ جزئی + پروفایل per-app | ⬜ |
 | ۳ | اندروید (IME + bubble) | ⬜ |
@@ -84,6 +86,37 @@ typi3t/
 - Android Studio + Kotlin (برای IME اندروید)
 
 در فاز ۰ فقط پایتون برای daemon و تست‌های contract لازم است.
+
+---
+
+## شروع سریع (فاز ۰)
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[server]"
+```
+
+دیکتهٔ یک فایل WAV با بک‌اند آزمایشی:
+
+```powershell
+python -m voicecore transcribe path\to\audio.wav --backend fake --text "سلام، این یک تست است." --json
+```
+
+اجرای پل محلی WebSocket (فاز ۰):
+
+```powershell
+python -m voicecore serve --backend fake --token test
+```
+
+برای بک‌اند محلی Shenava:
+
+```powershell
+pip install -e ".[server,asr]"
+python -m voicecore transcribe path\to\audio.wav --backend shenava --model-dir path\to\shenava
+```
+
+> بک‌اند `fake` فقط برای تست دودی است؛ برای دیکتهٔ واقعی از `shenava` یا آداپتر ابری (فاز ۲) استفاده می‌شود.
 
 ---
 

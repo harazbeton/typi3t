@@ -1,0 +1,13 @@
+{
+  "AUTH_FAILED": { "retryable": false, "description": "Authentication failed." },
+  "PROTOCOL_MISMATCH": { "retryable": false, "description": "Unsupported protocol version." },
+  "INVALID_MESSAGE": { "retryable": false, "description": "Malformed or unexpected message." },
+  "AUDIO_DEVICE_LOST": { "retryable": true, "description": "Audio device was lost." },
+  "ASR_UNAVAILABLE": { "retryable": true, "description": "ASR backend is not available." },
+  "ASR_TIMEOUT": { "retryable": true, "description": "ASR backend timed out." },
+  "NETWORK_ERROR": { "retryable": true, "description": "Cloud provider error." },
+  "INJECTION_FAILED": { "retryable": true, "description": "Text injection failed." },
+  "TARGET_SENSITIVE": { "retryable": false, "description": "Target field is sensitive or protected." },
+  "CANCELLED": { "retryable": false, "description": "Cancelled by user." },
+  "RATE_LIMITED": { "retryable": true, "description": "Provider rate limit reached." }
+}
