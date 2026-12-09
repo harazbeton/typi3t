@@ -30,6 +30,11 @@ class ClientConfig:
     inject_method: str = "sendinput"
     max_seconds: float = 120.0
     show_partial: bool = False
+    streaming: bool = True
+    stream_threshold: float = 0.02
+    stream_silence_seconds: float = 0.7
+    stream_min_seconds: float = 0.3
+    stream_max_seconds: float = 10.0
 
     def validate(self) -> None:
         if not self.host:
@@ -48,6 +53,14 @@ class ClientConfig:
             raise ConfigError("device must be a non-negative index or null")
         if not self.hotkey:
             raise ConfigError("hotkey must not be empty")
+        if not 0.0 <= self.stream_threshold <= 1.0:
+            raise ConfigError("stream_threshold must be between 0 and 1")
+        if self.stream_silence_seconds <= 0:
+            raise ConfigError("stream_silence_seconds must be positive")
+        if self.stream_min_seconds <= 0:
+            raise ConfigError("stream_min_seconds must be positive")
+        if self.stream_max_seconds < self.stream_min_seconds:
+            raise ConfigError("stream_max_seconds must be >= stream_min_seconds")
 
 
 def config_dir() -> Path:

@@ -1,4 +1,4 @@
-"""Toggle-to-dictate orchestration: capture -> core -> inject."""
+"""Dictation orchestration: capture -> core -> inject."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import time
 
 from .capture import CaptureError, MicRecorder
 from .config import ClientConfig
-from .inject import InjectionError, inject_text
+from .inject import InjectionError, inject_text, release_modifiers
 from .ipc import CoreError, VoiceClient
+from .streaming import SegmenterConfig, SpeechSegmenter
 
 
 class DictationApp:
@@ -22,6 +23,8 @@ class DictationApp:
         injector=inject_text,
         log=print,
         on_state=None,
+        segmenter_factory=None,
+        poll_interval: float = 0.1,
     ) -> None:
         self.config = config
         self.client = client or VoiceClient(
@@ -33,10 +36,18 @@ class DictationApp:
         self._injector = injector
         self._log = log
         self._on_state = on_state
+        self._segmenter_factory = segmenter_factory or self._default_segmenter
+        self._poll_interval = max(0.01, float(poll_interval))
         self._lock = threading.Lock()
         self._recorder: MicRecorder | None = None
         self.last_status = "idle"
         self.last_text = ""
+        self._stream_thread: threading.Thread | None = None
+        self._stream_stop: threading.Event | None = None
+        self._stream_cancel = threading.Event()
+        self._stream_parts: list[str] = []
+        self._stream_error = ""
+        self._stream_error_code = ""
 
     def _default_recorder(self) -> MicRecorder:
         return MicRecorder(
@@ -44,6 +55,21 @@ class DictationApp:
             device=self.config.device,
             max_seconds=self.config.max_seconds,
         )
+
+    def _default_segmenter(self) -> SpeechSegmenter:
+        return SpeechSegmenter(
+            SegmenterConfig(
+                sample_rate=self.config.sample_rate,
+                threshold=self.config.stream_threshold,
+                silence_seconds=self.config.stream_silence_seconds,
+                min_seconds=self.config.stream_min_seconds,
+                max_seconds=self.config.stream_max_seconds,
+            )
+        )
+
+    @property
+    def streaming(self) -> bool:
+        return bool(self.config.streaming)
 
     @property
     def recording(self) -> bool:
@@ -80,6 +106,9 @@ class DictationApp:
 
     def start(self) -> str:
         """Start recording. Returns ``recording`` or a failure status."""
+        if self.streaming:
+            return self._start_stream()
+
         with self._lock:
             if self._recorder is not None:
                 return "recording"
@@ -110,6 +139,9 @@ class DictationApp:
 
     def stop(self) -> str:
         """Stop recording and transcribe. Returns a terminal status code."""
+        if self.streaming:
+            return self._stop_stream()
+
         with self._lock:
             recorder = self._recorder
             self._recorder = None
@@ -166,10 +198,151 @@ class DictationApp:
     def _on_partial(self, message: dict) -> None:
         self._log("[partial] %s" % message.get("text", ""))
 
+    # -- streaming mode (type while speaking) ---------------------------
+
+    def _start_stream(self) -> str:
+        with self._lock:
+            if self._recorder is not None:
+                return "recording"
+
+        try:
+            recorder = self._recorder_factory()
+            recorder.start()
+        except CaptureError as exc:
+            self._log("[mic] %s" % exc)
+            return self._finish("capture_failed")
+        except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
+            self._log("[mic] %s" % exc)
+            return self._finish("capture_failed")
+
+        with self._lock:
+            if self._recorder is not None:
+                try:
+                    recorder.cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+                return "idle"
+            self._recorder = recorder
+            self._stream_parts = []
+            self._stream_error = ""
+            self._stream_error_code = ""
+            stop_event = threading.Event()
+            self._stream_stop = stop_event
+            self._stream_cancel = threading.Event()
+            self._stream_thread = threading.Thread(
+                target=self._stream_loop,
+                args=(recorder, stop_event),
+                name="typi3t-stream",
+                daemon=True,
+            )
+            self._stream_thread.start()
+
+        self._state("recording")
+        self._log("[rec] recording... text is typed at short pauses; release to finish")
+        return "recording"
+
+    def _stop_stream(self) -> str:
+        with self._lock:
+            recorder = self._recorder
+            self._recorder = None
+            thread = self._stream_thread
+            stop_event = self._stream_stop
+            self._stream_thread = None
+            self._stream_stop = None
+
+        if recorder is None:
+            return "idle"
+
+        self._state("processing")
+        capture_error = ""
+        try:
+            recorder.halt()
+        except CaptureError as exc:
+            capture_error = str(exc)
+            self._log("[mic] %s" % exc)
+        except Exception as exc:  # noqa: BLE001
+            capture_error = str(exc)
+            self._log("[mic] %s" % exc)
+
+        if stop_event is not None:
+            stop_event.set()
+        if thread is not None:
+            thread.join(timeout=max(30.0, float(self.config.max_seconds)))
+
+        text = " ".join(part for part in self._stream_parts if part).strip()
+        if self._stream_error:
+            self._log("[stream] %s" % self._stream_error)
+            return self._finish(self._stream_error_code or "core_failed", text)
+        if capture_error:
+            return self._finish("capture_failed", text)
+        if not text:
+            return self._finish("empty_transcript", text)
+
+        self._log("[ok] %d chars typed while speaking" % len(text))
+        return self._finish("done", text)
+
+    def _stream_loop(self, recorder, stop_event: threading.Event) -> None:
+        segmenter = self._segmenter_factory()
+        try:
+            while not stop_event.wait(self._poll_interval):
+                self._stream_drain(recorder, segmenter)
+            self._stream_drain(recorder, segmenter)
+            tail = segmenter.flush()
+            if tail:
+                self._transcribe_and_type(tail)
+        except CoreError as exc:
+            self._stream_error = str(exc)
+            self._stream_error_code = "core_failed"
+            self._log("[core] %s" % exc)
+        except InjectionError as exc:
+            self._stream_error = str(exc)
+            self._stream_error_code = "inject_failed"
+            self._log("[inject] %s" % exc)
+        except Exception as exc:  # noqa: BLE001 - keep the app alive
+            self._stream_error = str(exc)
+            self._stream_error_code = "core_failed"
+            self._log("[stream] %s" % exc)
+
+    def _stream_drain(self, recorder, segmenter: SpeechSegmenter) -> None:
+        pcm = recorder.pending()
+        if not pcm:
+            return
+        recorder.discard()
+        for segment in segmenter.feed(pcm):
+            self._transcribe_and_type(segment)
+
+    def _transcribe_and_type(self, segment: bytes) -> None:
+        started = time.perf_counter()
+        event = self.client.deliver_sync(
+            segment,
+            sample_rate=self.config.sample_rate,
+            language=self.config.language,
+        )
+        text = str(event.get("text") or "").strip()
+        if not text or self._stream_cancel.is_set():
+            return
+
+        release_modifiers()
+        injected = self._injector(text + " ", method=self.config.inject_method)
+        self._stream_parts.append(text)
+        elapsed = time.perf_counter() - started
+        self._log("[stream] +%d chars in %.1fs: %s" % (injected, elapsed, text))
+
     def cancel(self) -> None:
         with self._lock:
             recorder = self._recorder
             self._recorder = None
+            thread = self._stream_thread
+            stop_event = self._stream_stop
+            self._stream_thread = None
+            self._stream_stop = None
+            cancel_event = self._stream_cancel
+
+        cancel_event.set()
+        if stop_event is not None:
+            stop_event.set()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=10.0)
         if recorder is not None:
             recorder.cancel()
         self._state("idle")

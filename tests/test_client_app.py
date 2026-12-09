@@ -54,7 +54,7 @@ class AppTests(unittest.TestCase):
             return len(text)
 
         app = DictationApp(
-            ClientConfig(port=9000),
+            ClientConfig(port=9000, streaming=False),
             client=client,
             recorder_factory=lambda: recorder,
             injector=injector or default_injector,

@@ -63,6 +63,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  device        = %s" % (config.device if config.device is not None else "<default>"))
     print("  inject_method = %s" % config.inject_method)
     print("  max_seconds   = %s" % config.max_seconds)
+    print("  streaming     = %s" % ("on" if config.streaming else "off"))
+    print(
+        "  silence       = %ss (threshold %.3f)"
+        % (config.stream_silence_seconds, config.stream_threshold)
+    )
     return 0
 
 
@@ -194,6 +199,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
 
     mode = args.mode or config.hotkey_mode
+    if args.stream is not None:
+        config.streaming = bool(args.stream)
 
     client = _client(config)
     try:
@@ -298,10 +305,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     ui_label = "overlay" if overlay is not None else "console"
     print(
-        "READY hotkey=%s mode=%s core=%s:%d inject=%s ui=%s quit=%s"
+        "READY hotkey=%s mode=%s stream=%s core=%s:%d inject=%s ui=%s quit=%s"
         % (
             config.hotkey,
             mode,
+            "on" if config.streaming else "off",
             config.host,
             config.port,
             config.inject_method,
@@ -311,7 +319,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
         flush=True,
     )
     if mode == "push-to-talk":
-        print("hold the hotkey to dictate, release to transcribe", flush=True)
+        if config.streaming:
+            print(
+                "hold the hotkey and speak; text is typed at short pauses, release to finish",
+                flush=True,
+            )
+        else:
+            print("hold the hotkey to dictate, release to transcribe", flush=True)
     else:
         print("press the hotkey to start/stop dictation", flush=True)
 
@@ -394,6 +408,12 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("push-to-talk", "toggle"),
         default=None,
         help="override hotkey_mode from the config",
+    )
+    run.add_argument(
+        "--stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="type speech segments while recording (default: config)",
     )
     run.add_argument(
         "--quit-hotkey",

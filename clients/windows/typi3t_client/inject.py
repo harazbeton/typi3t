@@ -69,9 +69,15 @@ EM_GETPASSWORDCHAR = 0x00D2
 SMTO_ABORTIFHUNG = 0x0002
 
 VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_SHIFT = 0x10
+VK_LWIN = 0x5B
+VK_RWIN = 0x5C
 VK_V = 0x56
 VK_RETURN = 0x0D
 VK_TAB = 0x09
+
+MODIFIER_KEYS = (VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN)
 
 _SENSITIVE_CLASS_PARTS = (
     "passwordbox",
@@ -290,6 +296,22 @@ def send_ctrl_v() -> None:
             "Ctrl+V failed (%d/%d events, error %d)"
             % (sent, len(events), ctypes.get_last_error())
         )
+
+
+def release_modifiers() -> None:
+    """Logically release Ctrl/Alt/Shift/Win before typing.
+
+    Push-to-talk keeps modifiers physically down while speech segments are
+    typed. Many controls drop Unicode input while Ctrl/Alt are held, so the
+    client sends modifier key-ups first; the user's physical release later is
+    harmless.
+    """
+    if not WINDOWS:
+        return
+    user32, _ = _libs()
+    events = [(vk, 0, KEYEVENTF_KEYUP) for vk in MODIFIER_KEYS]
+    array = _make_inputs(events)
+    user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
 
 
 def paste_text(text: str, restore: bool = True, restore_delay: float = 0.5) -> None:

@@ -205,3 +205,37 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] جابه‌جایی overlay و پشتیبانی چند‌مانیتور
 - [ ] پوستهٔ Tauri (نیازمند Rust + MSVC)
 - [ ] آداپتر ITN برای اصلاح خطاهای رایج ASR («ضربج» → «ضربدر»)
+
+---
+
+## ۲۰۲۶-۱۲-۰۹ — تایپ حین حرف‌زدن (streaming)
+
+### تصمیم
+
+- مدل Shenava offline/CTC است و partial کلمه‌به‌کلمه نمی‌دهد؛ پس مسیر «(الف) chunked سمت کلاینت» انتخاب شد، نه افزودن flush/partial به هسته.
+- صدا با VAD انرژی‌محور به قطعه‌های مستقل تقسیم می‌شود؛ هر قطعه بلافاصله به هسته می‌رود و متنش تایپ می‌شود؛ رهاکردن کلید فقط دنبالهٔ صدا را تمام می‌کند.
+- محدودیت صادقانه: تأخیر = زمان سکوت (پیش‌فرض ۰٫۷s) + زمان inference؛ «هم‌زمانی مطلق» با مدل offline ممکن نیست.
+
+### اضافه‌شده
+
+- `streaming.py` — `SpeechSegmenter` با آستانهٔ RMS، حذف سکوت ابتدا/انتها، حداقل طول، بستن قطعه با سکوت یا `stream_max_seconds`، و `flush()` برای دنباله.
+- `capture.py` — `PcmBuffer` thread-safe (`pending`/`discard`/`take`) و `MicRecorder.pending()`/`discard()`/`halt()`؛ بافر دیگر به لیست chunk وابسته نیست.
+- `app.py` — مسیر `_start_stream`/`_stop_stream`/`_stream_loop`/`_transcribe_and_type`؛ نخ پس‌زمینهٔ `typi3t-stream`؛ گزارش خطای core/inject؛ `cancel()` که تایپ باقی صدا را متوقف می‌کند.
+- `inject.py` — `release_modifiers()`: قبل از هر تزریق، Ctrl/Alt/Shift/Win به‌صورت منطقی رها می‌شوند. دلیل: با نگه‌داشتن modifierها، بسیاری از کنترل‌ها ورودی Unicode را دور می‌ریزند (ریشهٔ باگ «متن تایپ نمی‌شد»).
+- `config.py` — `streaming`, `stream_threshold`, `stream_silence_seconds`, `stream_min_seconds`, `stream_max_seconds` + اعتبارسنجی؛ default `streaming=true`.
+- `cli.py` — `run --stream/--no-stream`، نمایش تنظیم‌های streaming در `config`، و `stream=on|off` در READY.
+- تست‌ها: `tests/test_client_streaming.py` (segmenter/buffer) و `tests/test_client_streaming_app.py` (تایپ قبل از release، halt+flush، خطاها، cancel).
+
+### تأیید
+
+- ۱۲۳ تست پاس (۲ skip: live).
+- تست دودی واقعی (میکروفن + هوک + هستهٔ fake + Tk): متن **قبل از رهاکردن کلید** در فیلد ظاهر شد (`typed before release: 'سلام، این یک تست است. '`)، سپس با release دنباله تایپ شد — `STREAMING E2E OK`.
+
+### باقی‌مانده
+
+- [ ] named pipe به‌جای WebSocket
+- [ ] جابه‌جایی overlay و پشتیبانی چند‌مانیتور
+- [ ] پوستهٔ Tauri (نیازمند Rust + MSVC)
+- [ ] آداپتر ITN برای اصلاح خطاهای رایج ASR («ضربج» → «ضربدر»)
+- [ ] VAD عصبی (Silero) به‌جای آستانهٔ انرژی برای محیط پرنویز
+- [ ] partial واقعی کلمه‌به‌کلمه (نیازمند مدل streaming/online)

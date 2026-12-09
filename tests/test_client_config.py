@@ -21,6 +21,7 @@ class ConfigTests(unittest.TestCase):
             config = load_config(Path(tmp) / "missing.json")
         self.assertEqual(config.hotkey, "ctrl+alt+space")
         self.assertEqual(config.hotkey_mode, "push-to-talk")
+        self.assertTrue(config.streaming)
         self.assertEqual(config.port, 8765)
 
     def test_save_and_load_round_trip(self):
@@ -53,6 +54,14 @@ class ConfigTests(unittest.TestCase):
     def test_rejects_unknown_hotkey_mode(self):
         with self.assertRaises(ConfigError):
             ClientConfig(hotkey_mode="shout").validate()
+
+    def test_rejects_bad_stream_settings(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(stream_threshold=2.0).validate()
+        with self.assertRaises(ConfigError):
+            ClientConfig(stream_silence_seconds=0).validate()
+        with self.assertRaises(ConfigError):
+            ClientConfig(stream_min_seconds=5, stream_max_seconds=1).validate()
 
     def test_rejects_invalid_json(self):
         with tempfile.TemporaryDirectory() as tmp:

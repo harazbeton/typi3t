@@ -1,0 +1,157 @@
+"""Split live microphone audio into speech segments.
+
+The offline Shenava CTC model cannot emit word-by-word partials, so the client
+cuts audio into self-contained utterances while the user speaks: a segment is
+flushed after a short silence (or after ``max_seconds`` of continuous speech).
+Each segment is transcribed and typed immediately; releasing the hotkey only
+flushes the final tail.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+def frame_rms(pcm: bytes) -> float:
+    """Return the root-mean-square amplitude of PCM16 audio as a 0..1 value."""
+    if not pcm:
+        return 0.0
+    view = memoryview(pcm)
+    if view.nbytes % 2:
+        view = view[: view.nbytes - 1]
+    values = view.cast("h")
+    count = len(values)
+    if not count:
+        return 0.0
+    total = 0
+    for value in values:
+        total += value * value
+    return (total / count) ** 0.5 / 32768.0
+
+
+@dataclass(frozen=True)
+class SegmenterConfig:
+    sample_rate: int = 16000
+    frame_ms: int = 20
+    threshold: float = 0.02
+    silence_seconds: float = 0.7
+    min_seconds: float = 0.3
+    max_seconds: float = 10.0
+
+    def __post_init__(self) -> None:
+        if self.sample_rate <= 0:
+            raise ValueError("sample_rate must be positive")
+        if self.frame_ms <= 0:
+            raise ValueError("frame_ms must be positive")
+        if not 0.0 <= self.threshold <= 1.0:
+            raise ValueError("threshold must be between 0 and 1")
+        if self.silence_seconds <= 0:
+            raise ValueError("silence_seconds must be positive")
+        if self.min_seconds <= 0:
+            raise ValueError("min_seconds must be positive")
+        if self.max_seconds < self.min_seconds:
+            raise ValueError("max_seconds must be >= min_seconds")
+
+
+class SpeechSegmenter:
+    """Turn a stream of PCM16 frames into ready-to-transcribe segments."""
+
+    def __init__(self, config: SegmenterConfig | None = None) -> None:
+        self.config = config or SegmenterConfig()
+        self._frame_bytes = max(2, int(self.config.sample_rate * self.config.frame_ms / 1000) * 2)
+        self._frame_seconds = self.config.frame_ms / 1000.0
+        self._silence_frames = max(1, int(round(self.config.silence_seconds / self._frame_seconds)))
+        self._min_frames = max(1, int(round(self.config.min_seconds / self._frame_seconds)))
+        self._max_frames = max(self._min_frames, int(round(self.config.max_seconds / self._frame_seconds)))
+
+        self._pending = bytearray()
+        self._frames: list[bytes] = []
+        self._voice: list[bool] = []
+        self._silence_run = 0
+        self._started = False
+
+    @property
+    def active(self) -> bool:
+        """True when part of an unfinished utterance is buffered."""
+        return self._started
+
+    @property
+    def buffered_seconds(self) -> float:
+        return len(self._frames) * self._frame_seconds
+
+    def feed(self, pcm: bytes) -> list[bytes]:
+        """Add audio and return every segment completed by this call."""
+        if not pcm:
+            return []
+
+        self._pending.extend(pcm)
+        segments: list[bytes] = []
+        size = self._frame_bytes
+        while len(self._pending) >= size:
+            frame = bytes(self._pending[:size])
+            del self._pending[:size]
+            segment = self._push_frame(frame)
+            if segment is not None:
+                segments.append(segment)
+        return segments
+
+    def flush(self) -> bytes | None:
+        """Finish the current utterance (used when recording stops)."""
+        segment = None
+        if self._pending and self._started:
+            tail = bytes(self._pending)
+            self._pending.clear()
+            segment = self._push_frame(tail)
+        self._pending.clear()
+
+        if segment is not None:
+            return segment
+        if not self._started:
+            return None
+        return self._finish()
+
+    def reset(self) -> None:
+        self._pending.clear()
+        self._frames.clear()
+        self._voice.clear()
+        self._silence_run = 0
+        self._started = False
+
+    def _push_frame(self, frame: bytes) -> bytes | None:
+        loud = frame_rms(frame) >= self.config.threshold
+
+        if not self._started:
+            if not loud:
+                return None
+            self._started = True
+
+        self._frames.append(frame)
+        self._voice.append(loud)
+        self._silence_run = 0 if loud else self._silence_run + 1
+
+        if self._silence_run >= self._silence_frames:
+            return self._finish()
+        if len(self._frames) >= self._max_frames:
+            return self._finish()
+        return None
+
+    def _finish(self) -> bytes | None:
+        frames = self._frames
+        voice = self._voice
+        self._frames = []
+        self._voice = []
+        self._silence_run = 0
+        self._started = False
+
+        if not frames:
+            return None
+
+        first = next((index for index, loud in enumerate(voice) if loud), None)
+        if first is None:
+            return None
+        last = len(voice) - 1 - next(
+            index for index, loud in enumerate(reversed(voice)) if loud
+        )
+        if last - first + 1 < self._min_frames:
+            return None
+        return b"".join(frames[first : last + 1])

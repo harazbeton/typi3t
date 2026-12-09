@@ -35,11 +35,29 @@ python -m typi3t_client config            # نمایش مقدارها
   "device": null,
   "inject_method": "sendinput",
   "max_seconds": 120.0,
-  "show_partial": false
+  "show_partial": false,
+  "streaming": true,
+  "stream_threshold": 0.02,
+  "stream_silence_seconds": 0.7,
+  "stream_min_seconds": 0.3,
+  "stream_max_seconds": 10.0
 }
 ```
 
 > گزینه‌های `--config` باید **قبل** از نام دستور بیایند: `python -m typi3t_client --config path run`
+
+### تایپ حین حرف‌زدن (streaming)
+
+پیش‌فرض `streaming=true` است: هنگام نگه‌داشتن هات‌کی، صدا به قطعه‌های گفتاری تقسیم می‌شود و هر قطعه **بلافاصله** تبدیل و تایپ می‌شود؛ رهاکردن کلید فقط بقیهٔ صدا را تمام می‌کند.
+
+- قطعه وقتی تمام می‌شود که ۰٫۷ ثانیه سکوت باشد (`stream_silence_seconds`).
+- اگر پیوسته حرف بزنی، هر ۱۰ ثانیه یک‌بار قطعه بسته می‌شود (`stream_max_seconds`).
+- `stream_threshold` آستانهٔ صدا (RMS نرمال‌شده ۰..۱) است؛ در محیط پرنویز کمی بالاتر بگذار.
+- خاموش‌کردن: `run --no-stream` یا `"streaming": false` (آن‌وقت متن فقط بعد از رهاکردن کلید تایپ می‌شود).
+
+> محدودیت مدل Shenava: offline/CTC است و partial کلمه‌به‌کلمه نمی‌دهد؛ بنابراین تایپ «در سکوت‌های کوتاه» انجام می‌شود، نه با هر کلمه.
+>
+> اگر هات‌کی شامل `Ctrl/Alt/Shift` باشد، کلاینت قبل از هر تزریق آن‌ها را به‌صورت منطقی رها می‌کند تا برنامهٔ مقصد کاراکترها را دور نریزد. بین دو دیکته، کلیدها را کامل رها کن.
 
 ## اجرا
 
@@ -59,11 +77,11 @@ python -m typi3t_client run
 
 ```text
 core: 0.1.0 (capabilities: batch, dictation, assistant)
-READY hotkey=ctrl+alt+space mode=push-to-talk core=127.0.0.1:8765 inject=sendinput ui=overlay quit=ctrl+alt+shift+q
-hold the hotkey to dictate, release to transcribe
+READY hotkey=ctrl+alt+space mode=push-to-talk stream=on core=127.0.0.1:8765 inject=sendinput ui=overlay quit=ctrl+alt+shift+q
+hold the hotkey and speak; text is typed at short pauses, release to finish
 ```
 
-**حالت پیش‌فرض push-to-talk است:** هات‌کی را نگه دار → overlay «در حال ضبط» و سطح صدا را نشان می‌دهد؛ رها کن → «در حال تبدیل» و بعد متن در فیلد فعال تایپ می‌شود. خودِ کلید هات‌کی خورده می‌شود و در فیلد مقصد تایپ نمی‌شود.
+**حالت پیش‌فرض push-to-talk + streaming است:** هات‌کی را نگه دار و حرف بزن → overlay «در حال ضبط» است و متن در سکوت‌های کوتاه همان‌جا تایپ می‌شود؛ رها کن → بقیهٔ صدا تبدیل و تایپ می‌شود. خودِ کلید هات‌کی خورده می‌شود و در فیلد مقصد تایپ نمی‌شود.
 
 اگر حالت toggle را ترجیح می‌دهی:
 
@@ -101,8 +119,9 @@ python -m typi3t_client run --mode toggle
 ## محدودیت‌های فعلی
 
 - اتصال به هسته فقط WebSocket loopback است؛ named pipe در فاز ۱ بعدی.
-- هر توقف، اتصال تازه می‌سازد (batch)؛ streaming در فاز ۲.
-- push-to-talk از low-level keyboard hook استفاده می‌کند؛ اگر هات‌کی شامل خودِ modifier نباشد طبیعی‌تر است.
+- هر قطعه/توقف، یک session تازه روی هسته می‌سازد (batch)؛ partial واقعی نیازمند مدل streaming است.
+- تقسیم قطعه بر پایهٔ انرژی صدا (VAD ساده) است، نه VAD عصبی؛ در نویز شدید آستانه را بالا ببر.
+- push-to-talk از low-level keyboard hook استفاده می‌کند.
 - overlay روی مانیتور اصلی و پایین صفحه است (جابه‌جایی/چند‌مانیتور در آینده).
 - پوستهٔ Tauri نیازمند نصب Rust و MSVC Build Tools است و هنوز ساخته نشده.
 
@@ -124,7 +143,8 @@ $env:TYPI3T_LIVE_UI="1"
 ```text
 typi3t_client/
 ├─ cli.py         # دستورها
-├─ app.py         # ماشین حالت start/stop (push-to-talk یا toggle)
+├─ app.py         # ماشین حالت start/stop + streaming
+├─ streaming.py   # تقسیم صدا به قطعه‌های گفتاری (silence/max)
 ├─ controller.py  # صف thread-safe برای هات‌کی/tray
 ├─ overlay.py     # پنجرهٔ وضعیت همیشه‌بالا (Tkinter)
 ├─ tray.py        # آیکن tray اختیاری (pystray)
