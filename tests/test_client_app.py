@@ -62,6 +62,30 @@ class AppTests(unittest.TestCase):
         )
         return app, recorder, client, injected
 
+    def test_start_and_stop_are_explicit(self):
+        app, recorder, client, injected = self._app()
+
+        self.assertEqual(app.start(), "recording")
+        self.assertEqual(app.start(), "recording")  # already recording
+        self.assertTrue(app.recording)
+
+        self.assertEqual(app.stop(), "done")
+        self.assertFalse(app.recording)
+        self.assertEqual(injected, [("سلام دنیا", "sendinput")])
+        self.assertEqual(len(client.calls), 1)
+
+    def test_stop_without_start_is_idle(self):
+        app, _recorder, client, injected = self._app()
+        self.assertEqual(app.stop(), "idle")
+        self.assertEqual(client.calls, [])
+        self.assertEqual(injected, [])
+
+    def test_toggle_matches_start_stop(self):
+        app, _recorder, _client, injected = self._app()
+        self.assertEqual(app.toggle(), "recording")
+        self.assertEqual(app.toggle(), "done")
+        self.assertEqual(injected, [("سلام دنیا", "sendinput")])
+
     def test_toggle_start_and_stop(self):
         app, recorder, client, injected = self._app()
 

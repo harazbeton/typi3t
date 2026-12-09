@@ -179,3 +179,29 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] named pipe به‌جای WebSocket
 - [ ] جابه‌جایی overlay و پشتیبانی چند‌مانیتور
 - [ ] پوستهٔ Tauri (نیازمند Rust + MSVC)
+
+---
+
+## ۲۰۲۶-۱۲-۰۹ — push-to-talk فاز ۱
+
+### اضافه‌شده
+
+- `KeyboardHookListener` در `hotkey.py` — low-level keyboard hook (`WH_KEYBOARD_LL`) با تشخیص modifier از `GetAsyncKeyState`، فیلتر auto-repeat و خوردن (suppress) خودِ کلید هات‌کی.
+- `DictationApp.start()` و `stop()` مستقل از `toggle()`.
+- `DictationController.request_start()` / `request_stop()` و پشتیبانی از رهاکردن سریع (stop بلافاصله بعد از start در صف).
+- `hotkey_mode` در پیکربندی (`push-to-talk` پیش‌فرض، `toggle` جایگزین) و پرچم `run --mode`.
+- گزارش `mode=` در خروجی READY.
+
+### تأیید
+
+- ۹۹ تست پاس (۱۴ تست جدید hotkey/controller/app/config) + ۲ تست live.
+- تست واقعی hook با SendInput: `press`/`release` دقیقاً یک بار دریافت شد.
+- تست end-to-end واقعی: پنجرهٔ Tk → نگه‌داشتن `ctrl+alt+shift+f10` → ضبط → رهاکردن → تزریق «سلام، این یک تست است.» در فیلد؛ ۳ اجرای متوالی پایدار.
+- تست‌های overlay/tray و تزریق قبلی بدون تغییر پاس شدند.
+
+### باقی‌مانده
+
+- [ ] named pipe به‌جای WebSocket
+- [ ] جابه‌جایی overlay و پشتیبانی چند‌مانیتور
+- [ ] پوستهٔ Tauri (نیازمند Rust + MSVC)
+- [ ] آداپتر ITN برای اصلاح خطاهای رایج ASR («ضربج» → «ضربدر»)

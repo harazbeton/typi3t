@@ -23,7 +23,7 @@ python -m voicecore serve --port 8765 --token test --backend shenava --model-dir
 python -m typi3t_client --config path\to\client.json run
 ```
 
-- هات‌کی پیش‌فرض `ctrl+alt+space` است و به‌صورت **toggle** کار می‌کند (بار اول شروع ضبط، بار دوم توقف و تزریق).
+- هات‌کی پیش‌فرض `ctrl+alt+space` با حالت **push-to-talk** است: نگه دار = ضبط، رها کن = تایپ. با `--mode toggle` یا `"hotkey_mode": "toggle"` به حالت کلیدی تغییر می‌کند.
 - overlay همیشه‌بالا وضعیت ضبط، زمان و سطح صدا را نشان می‌دهد و فوکوس را نمی‌دزدد.
 - `SendInput` با رویدادهای Unicode کار می‌کند، پس فارسی مستقیماً تایپ می‌شود (بدون کلیپ‌بورد).
 - روش جایگزین: `inject_method = "clipboard"` (ذخیره و بازگردانی کلیپ‌بورد).

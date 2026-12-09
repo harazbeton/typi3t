@@ -76,31 +76,46 @@ class DictationApp:
 
     def toggle(self) -> str:
         """Start recording, or stop and transcribe. Returns a short status code."""
+        return self.stop() if self.recording else self.start()
+
+    def start(self) -> str:
+        """Start recording. Returns ``recording`` or a failure status."""
         with self._lock:
             if self._recorder is not None:
-                recorder = self._recorder
-                self._recorder = None
-                stop_now = True
-            else:
-                recorder = None
-                stop_now = False
+                return "recording"
 
-        if not stop_now:
-            try:
-                recorder = self._recorder_factory()
-                recorder.start()
-            except CaptureError as exc:
-                self._log("[mic] %s" % exc)
-                return self._finish("capture_failed")
-            except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
-                self._log("[mic] %s" % exc)
-                return self._finish("capture_failed")
+        try:
+            recorder = self._recorder_factory()
+            recorder.start()
+        except CaptureError as exc:
+            self._log("[mic] %s" % exc)
+            return self._finish("capture_failed")
+        except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
+            self._log("[mic] %s" % exc)
+            return self._finish("capture_failed")
 
-            with self._lock:
-                self._recorder = recorder
-            self._state("recording")
-            self._log("[rec] recording... press the hotkey again to stop")
-            return "recording"
+        with self._lock:
+            if self._recorder is not None:
+                # A stop request raced with the start; drop this recorder.
+                try:
+                    recorder.cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+                return "idle"
+            self._recorder = recorder
+
+        self._state("recording")
+        self._log("[rec] recording... release the key (or press it again) to stop")
+        return "recording"
+
+    def stop(self) -> str:
+        """Stop recording and transcribe. Returns a terminal status code."""
+        with self._lock:
+            recorder = self._recorder
+            self._recorder = None
+
+        if recorder is None:
+            return "idle"
 
         self._state("processing")
         started = time.perf_counter()

@@ -23,6 +23,7 @@ class ClientConfig:
     port: int = 8765
     token: str = ""
     hotkey: str = "ctrl+alt+space"
+    hotkey_mode: str = "push-to-talk"
     language: str = "fa"
     sample_rate: int = 16000
     device: int | None = None
@@ -37,6 +38,8 @@ class ClientConfig:
             raise ConfigError("port must be between 1 and 65535")
         if self.inject_method not in ("sendinput", "clipboard"):
             raise ConfigError("inject_method must be 'sendinput' or 'clipboard'")
+        if self.hotkey_mode not in ("push-to-talk", "toggle"):
+            raise ConfigError("hotkey_mode must be 'push-to-talk' or 'toggle'")
         if not isinstance(self.sample_rate, int) or self.sample_rate < 8000:
             raise ConfigError("sample_rate must be >= 8000")
         if self.max_seconds <= 0:

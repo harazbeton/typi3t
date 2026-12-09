@@ -141,7 +141,8 @@ python -m voicecore serve --port 8765 --token test --backend shenava --model-dir
 python -m typi3t_client --config path\to\client.json run
 ```
 
-- هات‌کی پیش‌فرض `ctrl+alt+space` (toggle) و تزریق با `SendInput`.
+- هات‌کی پیش‌فرض `ctrl+alt+space` در حالت **push-to-talk** (نگه دار = ضبط، رها کن = تایپ) و تزریق با `SendInput`.
+- حالت جایگزین: `run --mode toggle`.
 - overlay همیشه‌بالا وضعیت ضبط و سطح صدا را نشان می‌دهد؛ tray اختیاری است.
 - خروج: `ctrl+alt+shift+q` یا منوی tray.
 - عیب‌یابی: `python -m typi3t_client selftest`

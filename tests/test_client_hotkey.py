@@ -10,7 +10,10 @@ from typi3t_client.hotkey import (  # noqa: E402
     MOD_CONTROL,
     MOD_SHIFT,
     MOD_WIN,
+    VK_CONTROL,
+    VK_MENU,
     HotkeyError,
+    KeyboardHookListener,
     parse_hotkey,
 )
 
@@ -59,6 +62,71 @@ class HotkeyParseTests(unittest.TestCase):
     def test_rejects_empty(self):
         with self.assertRaises(HotkeyError):
             parse_hotkey("   ")
+
+
+class FakeUser32:
+    """Minimal stand-in for the user32 calls used by the hook."""
+
+    def __init__(self, held=(VK_CONTROL, VK_MENU)):
+        self.held = set(held)
+
+    def GetAsyncKeyState(self, vk):
+        return 0x8000 if vk in self.held else 0
+
+    def CallNextHookEx(self, _hook, _code, _wparam, _lparam):
+        return 0
+
+
+class PushToTalkTests(unittest.TestCase):
+    def _listener(self, held=(VK_CONTROL, VK_MENU), suppress=True):
+        events = []
+        listener = KeyboardHookListener(
+            "ctrl+alt+space",
+            on_press=lambda: events.append("press"),
+            on_release=lambda: events.append("release"),
+            suppress=suppress,
+        )
+        listener._user32 = FakeUser32(held)
+        return listener, events
+
+    def test_press_and_release_fire_callbacks(self):
+        listener, events = self._listener()
+
+        self.assertTrue(listener._handle_key(0x20, True))
+        self.assertTrue(listener._handle_key(0x20, False))
+        self.assertEqual(events, ["press", "release"])
+
+    def test_requires_modifiers(self):
+        listener, events = self._listener(held=())
+
+        self.assertFalse(listener._handle_key(0x20, True))
+        self.assertEqual(events, [])
+
+    def test_auto_repeat_does_not_duplicate_press(self):
+        listener, events = self._listener()
+
+        self.assertTrue(listener._handle_key(0x20, True))
+        self.assertTrue(listener._handle_key(0x20, True))
+        self.assertEqual(events, ["press"])
+
+    def test_release_without_press_is_ignored(self):
+        listener, events = self._listener()
+
+        self.assertFalse(listener._handle_key(0x20, False))
+        self.assertEqual(events, [])
+
+    def test_other_keys_pass_through(self):
+        listener, events = self._listener()
+
+        self.assertFalse(listener._handle_key(0x41, True))
+        self.assertEqual(events, [])
+
+    def test_suppress_can_be_disabled(self):
+        listener, events = self._listener(suppress=False)
+
+        self.assertFalse(listener._handle_key(0x20, True))
+        self.assertFalse(listener._handle_key(0x20, False))
+        self.assertEqual(events, ["press", "release"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # تست‌های typi3t
 
-> وضعیت: **۸۵ تست پاس + ۲ تست live** — contract، schema، WAV، متن، session، CLI، bench، IPC، کلاینت ویندوز، overlay و تزریق.
+> وضعیت: **۹۹ تست پاس + ۲ تست live** — contract، schema، WAV، متن، session، CLI، bench، IPC، کلاینت ویندوز، overlay، push-to-talk و تزریق.
 
 ## اجرا
 
@@ -39,7 +39,7 @@ python -m unittest tests.test_client_overlay_live -v
 | `test_cli.py` | CLI هسته |
 | `test_ipc.py` | سرور WebSocket |
 | `test_client_config.py` | پیکربندی کلاینت |
-| `test_client_hotkey.py` | تجزیهٔ هات‌کی |
+| `test_client_hotkey.py` | تجزیهٔ هات‌کی + منطق push-to-talk |
 | `test_client_inject.py` | رویدادهای SendInput و مسدودسازی |
 | `test_client_app.py` | ماشین حالت toggle |
 | `test_client_ipc.py` | کلاینت ↔ سرور واقعی |

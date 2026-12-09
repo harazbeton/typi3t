@@ -1,8 +1,8 @@
 # کلاینت ویندوز typi3t
 
-کلاینت بومی ویندوز برای فاز ۱: هات‌کی سراسری، ضبط میکروفن، ارسال به هسته، تزریق متن با `SendInput` و **overlay شیشه‌ای وضعیت**.
+کلاینت بومی ویندوز برای فاز ۱: هات‌کی سراسری **push-to-talk** (نگه‌داشتن = ضبط، رهاکردن = تایپ)، ضبط میکروفن، ارسال به هسته، تزریق متن با `SendInput` و **overlay شیشه‌ای وضعیت**.
 
-> وضعیت: **MVP کارکننده** — مسیر کامل میکروفن → Shenava → تزریق + overlay/tray تست شده است.
+> وضعیت: **MVP کارکننده** — مسیر کامل میکروفن → Shenava → تزریق + overlay/tray + push-to-talk تست شده است.
 
 ## نصب
 
@@ -29,6 +29,7 @@ python -m typi3t_client config            # نمایش مقدارها
   "port": 8765,
   "token": "test",
   "hotkey": "ctrl+alt+space",
+  "hotkey_mode": "push-to-talk",
   "language": "fa",
   "sample_rate": 16000,
   "device": null,
@@ -58,11 +59,19 @@ python -m typi3t_client run
 
 ```text
 core: 0.1.0 (capabilities: batch, dictation, assistant)
-READY hotkey=ctrl+alt+space core=127.0.0.1:8765 inject=sendinput ui=overlay quit=ctrl+alt+shift+q
-press the hotkey to start/stop dictation
+READY hotkey=ctrl+alt+space mode=push-to-talk core=127.0.0.1:8765 inject=sendinput ui=overlay quit=ctrl+alt+shift+q
+hold the hotkey to dictate, release to transcribe
 ```
 
-هات‌کی را بزن → پنجرهٔ overlay «در حال ضبط» و سطح صدا را نشان می‌دهد؛ دوباره بزن → «در حال تبدیل» و بعد متن در فیلد فعال تایپ می‌شود.
+**حالت پیش‌فرض push-to-talk است:** هات‌کی را نگه دار → overlay «در حال ضبط» و سطح صدا را نشان می‌دهد؛ رها کن → «در حال تبدیل» و بعد متن در فیلد فعال تایپ می‌شود. خودِ کلید هات‌کی خورده می‌شود و در فیلد مقصد تایپ نمی‌شود.
+
+اگر حالت toggle را ترجیح می‌دهی:
+
+```powershell
+python -m typi3t_client run --mode toggle
+```
+
+یا در `client.json` مقدار `"hotkey_mode": "toggle"` را بگذار.
 
 ### overlay و tray
 
@@ -93,7 +102,7 @@ press the hotkey to start/stop dictation
 
 - اتصال به هسته فقط WebSocket loopback است؛ named pipe در فاز ۱ بعدی.
 - هر توقف، اتصال تازه می‌سازد (batch)؛ streaming در فاز ۲.
-- هات‌کی به‌صورت toggle است، نه push-to-talk.
+- push-to-talk از low-level keyboard hook استفاده می‌کند؛ اگر هات‌کی شامل خودِ modifier نباشد طبیعی‌تر است.
 - overlay روی مانیتور اصلی و پایین صفحه است (جابه‌جایی/چند‌مانیتور در آینده).
 - پوستهٔ Tauri نیازمند نصب Rust و MSVC Build Tools است و هنوز ساخته نشده.
 
@@ -115,13 +124,13 @@ $env:TYPI3T_LIVE_UI="1"
 ```text
 typi3t_client/
 ├─ cli.py         # دستورها
-├─ app.py         # ماشین حالت toggle
+├─ app.py         # ماشین حالت start/stop (push-to-talk یا toggle)
 ├─ controller.py  # صف thread-safe برای هات‌کی/tray
 ├─ overlay.py     # پنجرهٔ وضعیت همیشه‌بالا (Tkinter)
 ├─ tray.py        # آیکن tray اختیاری (pystray)
 ├─ capture.py     # ضبط میکروفن + سطح صدا
 ├─ inject.py      # SendInput / کلیپ‌بورد / تشخیص فیلد حساس
-├─ hotkey.py      # RegisterHotKey سراسری
+├─ hotkey.py      # RegisterHotKey (toggle) + low-level hook (push-to-talk)
 ├─ ipc.py         # کلاینت WebSocket پروتکل v1
 └─ config.py      # client.json
 ```

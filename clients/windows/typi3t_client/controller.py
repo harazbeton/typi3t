@@ -1,4 +1,4 @@
-"""Threaded toggle queue so hotkey and tray threads never block."""
+"""Threaded command queue so hotkey and tray threads never block."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ LOG = logging.getLogger("typi3t.controller")
 
 
 class DictationController:
-    """Run :meth:`DictationApp.toggle` on a worker thread, one request at a time."""
+    """Run :class:`DictationApp` start/stop on a worker thread, one at a time."""
 
     def __init__(self, app, on_result=None, log=print) -> None:
         self._app = app
@@ -21,6 +21,7 @@ class DictationController:
         self._pending = 0
         self._busy = False
         self._stopped = False
+        self._recording = False
         self._idle = threading.Event()
         self._idle.set()
         self._thread = threading.Thread(target=self._loop, name="typi3t-worker", daemon=True)
@@ -35,17 +36,44 @@ class DictationController:
             return self._busy or self._pending > 0
 
     @property
+    def recording(self) -> bool:
+        with self._lock:
+            return self._recording
+
+    @property
     def level(self) -> float:
         return self._app.level
 
     def request_toggle(self) -> bool:
-        """Queue a toggle; returns ``False`` when busy or stopped."""
+        """Toggle recording; ignored while busy, pending or processing."""
         with self._lock:
             if self._stopped or self._busy or self._pending:
                 return False
+            command = "stop" if self._recording else "start"
             self._pending += 1
             self._idle.clear()
-        self._queue.put("toggle")
+        self._queue.put(command)
+        return True
+
+    def request_start(self) -> bool:
+        with self._lock:
+            if self._stopped or self._busy or self._recording or self._pending:
+                return False
+            self._pending += 1
+            self._idle.clear()
+        self._queue.put("start")
+        return True
+
+    def request_stop(self) -> bool:
+        """Stop recording. Also queues a stop behind a pending start."""
+        with self._lock:
+            if self._stopped or self._busy:
+                return False
+            if not self._recording and self._pending == 0:
+                return False
+            self._pending += 1
+            self._idle.clear()
+        self._queue.put("stop")
         return True
 
     def wait_idle(self, timeout: float = 10.0) -> bool:
@@ -62,11 +90,20 @@ class DictationController:
                 self._pending = max(0, self._pending - 1)
 
             try:
-                status = self._app.toggle()
-                if self._on_result is not None:
+                if command == "start":
+                    status = self._app.start()
+                elif command == "stop":
+                    status = self._app.stop()
+                else:
+                    status = self._app.toggle()
+
+                with self._lock:
+                    self._recording = bool(self._app.recording)
+
+                if status not in ("recording", "idle") and self._on_result is not None:
                     self._on_result(status, self._app.last_text)
             except Exception as exc:  # noqa: BLE001 - keep the worker alive
-                LOG.exception("dictation toggle failed")
+                LOG.exception("dictation command failed")
                 self._log("[error] %s" % exc)
             finally:
                 with self._lock:

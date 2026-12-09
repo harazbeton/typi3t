@@ -14,7 +14,7 @@ from .app import DictationApp
 from .capture import CaptureError, MicRecorder, default_input_device, list_input_devices
 from .config import ClientConfig, ConfigError, config_path, load_config, save_config
 from .controller import DictationController
-from .hotkey import HotkeyError, HotkeyListener
+from .hotkey import HotkeyError, HotkeyListener, KeyboardHookListener
 from .inject import InjectionError, inject_text
 from .ipc import CoreError, VoiceClient
 
@@ -57,6 +57,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  port          = %s" % config.port)
     print("  token         = %s" % ("<set>" if config.token else "<empty>"))
     print("  hotkey        = %s" % config.hotkey)
+    print("  hotkey_mode   = %s" % config.hotkey_mode)
     print("  language      = %s" % config.language)
     print("  sample_rate   = %s" % config.sample_rate)
     print("  device        = %s" % (config.device if config.device is not None else "<default>"))
@@ -192,6 +193,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print("error: %s" % exc, file=sys.stderr)
         return 2
 
+    mode = args.mode or config.hotkey_mode
+
     client = _client(config)
     try:
         hello = client.handshake_sync()
@@ -240,6 +243,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("[ui] overlay disabled: %s" % exc, file=sys.stderr)
 
     listener = HotkeyListener(config.hotkey, lambda: controller.request_toggle())
+    if mode == "push-to-talk":
+        listener = KeyboardHookListener(
+            config.hotkey,
+            on_press=lambda: controller.request_start(),
+            on_release=lambda: controller.request_stop(),
+        )
 
     quit_listener = None
     if not args.no_quit_hotkey:
@@ -289,9 +298,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     ui_label = "overlay" if overlay is not None else "console"
     print(
-        "READY hotkey=%s core=%s:%d inject=%s ui=%s quit=%s"
+        "READY hotkey=%s mode=%s core=%s:%d inject=%s ui=%s quit=%s"
         % (
             config.hotkey,
+            mode,
             config.host,
             config.port,
             config.inject_method,
@@ -300,7 +310,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         ),
         flush=True,
     )
-    print("press the hotkey to start/stop dictation", flush=True)
+    if mode == "push-to-talk":
+        print("hold the hotkey to dictate, release to transcribe", flush=True)
+    else:
+        print("press the hotkey to start/stop dictation", flush=True)
 
     try:
         if overlay is not None:
@@ -376,6 +389,12 @@ def _build_parser() -> argparse.ArgumentParser:
     run = subparsers.add_parser("run", help="listen for the hotkey and dictate")
     run.add_argument("--no-overlay", action="store_true", help="do not open the status overlay")
     run.add_argument("--no-tray", action="store_true", help="do not add a tray icon")
+    run.add_argument(
+        "--mode",
+        choices=("push-to-talk", "toggle"),
+        default=None,
+        help="override hotkey_mode from the config",
+    )
     run.add_argument(
         "--quit-hotkey",
         default="ctrl+alt+shift+q",
