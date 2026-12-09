@@ -117,6 +117,26 @@ class SegmenterTests(unittest.TestCase):
         self.assertFalse(segmenter.active)
         self.assertIsNone(segmenter.flush())
 
+    def test_preview_returns_current_utterance(self):
+        segmenter = SpeechSegmenter(config())
+        segmenter.feed(VOICE * 3)
+
+        self.assertTrue(segmenter.active)
+        self.assertEqual(segmenter.preview_pcm(), VOICE * 3)
+        # Preview does not consume the buffer.
+        self.assertEqual(segmenter.flush(), VOICE * 3)
+
+    def test_preview_window_keeps_the_tail(self):
+        segmenter = SpeechSegmenter(config())
+        segmenter.feed(VOICE * 5)
+
+        self.assertEqual(segmenter.preview_pcm(0.02), VOICE * 2)
+
+    def test_preview_is_empty_without_speech(self):
+        segmenter = SpeechSegmenter(config())
+        segmenter.feed(SILENCE * 5)
+        self.assertEqual(segmenter.preview_pcm(), b"")
+
 
 if __name__ == "__main__":
     unittest.main()

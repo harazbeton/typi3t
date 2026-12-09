@@ -79,6 +79,20 @@ class SpeechSegmenter:
     def buffered_seconds(self) -> float:
         return len(self._frames) * self._frame_seconds
 
+    def preview_pcm(self, max_seconds: float | None = None) -> bytes:
+        """Audio of the unfinished utterance, optionally only the last N seconds.
+
+        Used for the optional live preview in the overlay. The data is a copy:
+        feeding or flushing later does not change what the caller receives.
+        """
+        if not self._frames:
+            return b""
+        frames = self._frames
+        if max_seconds is not None and max_seconds > 0:
+            keep = max(1, int(round(max_seconds / self._frame_seconds)))
+            frames = frames[-keep:]
+        return b"".join(frames)
+
     def feed(self, pcm: bytes) -> list[bytes]:
         """Add audio and return every segment completed by this call."""
         if not pcm:

@@ -41,7 +41,10 @@ python -m typi3t_client config            # نمایش مقدارها
   "stream_threshold": 0.02,
   "stream_silence_seconds": 0.7,
   "stream_min_seconds": 0.3,
-  "stream_max_seconds": 10.0
+  "stream_max_seconds": 10.0,
+  "preview": true,
+  "preview_interval_seconds": 1.5,
+  "preview_window_seconds": 4.0
 }
 ```
 
@@ -75,6 +78,16 @@ python -m typi3t_client run --device-key "Microphone (Realtek) [Windows WASAPI]"
 - اگر پیوسته حرف بزنی، هر ۱۰ ثانیه یک‌بار قطعه بسته می‌شود (`stream_max_seconds`).
 - `stream_threshold` آستانهٔ صدا (RMS نرمال‌شده ۰..۱) است؛ در محیط پرنویز کمی بالاتر بگذار.
 - خاموش‌کردن: `run --no-stream` یا `"streaming": false` (آن‌وقت متن فقط بعد از رهاکردن کلید تایپ می‌شود).
+
+### پیش‌نمایش زنده در overlay
+
+پیش‌فرض `preview=true` است: تا وقتی جمله تمام نشده، هر ۱٫۵ ثانیه آخرین ۴ ثانیهٔ گفتار دوباره رونویسی و **فقط در overlay** نشان داده می‌شود؛ هیچ متنی تایپ نمی‌شود. به‌محض بسته‌شدن قطعه (سکوت کوتاه یا سقف ۱۰ ثانیه)، متن نهایی تایپ می‌شود و پیش‌نمایش پاک می‌شود.
+
+- ترتیب اولویت: اول قطعه‌های تمام‌شده تایپ می‌شوند، بعد اگر وقت بود پیش‌نمایش به‌روز می‌شود.
+- هزینه: هر پیش‌نمایش یک inference کامل است. بنچمارک این ماشین (Shenava Koochik، ۴ رشته، CPU): پنجرهٔ ۴s ≈ ۴۹۰ms، ۵s ≈ ۶۱۰ms، ۶s ≈ ۷۰۰ms، ۱۰s ≈ ۱۱۲۰ms (RTF≈۰٫۱۲)؛ پس تیک ۱٫۵ ثانیه‌ای جا می‌شود.
+- تنظیم: `preview`, `preview_interval_seconds`, `preview_window_seconds` در `client.json`؛ یا `run --no-preview`.
+- این پیش‌نمایش «partial واقعی» نیست: پنجره دوباره رمزگشایی می‌شود و ممکن است ابتدای متن با هر بار کمی تغییر کند.
+
 
 > محدودیت مدل Shenava: offline/CTC است و partial کلمه‌به‌کلمه نمی‌دهد؛ بنابراین تایپ «در سکوت‌های کوتاه» انجام می‌شود، نه با هر کلمه.
 >

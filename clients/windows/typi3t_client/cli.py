@@ -74,6 +74,14 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  max_seconds   = %s" % config.max_seconds)
     print("  streaming     = %s" % ("on" if config.streaming else "off"))
     print(
+        "  preview       = %s (every %.1fs, last %.1fs)"
+        % (
+            "on" if config.preview else "off",
+            config.preview_interval_seconds,
+            config.preview_window_seconds,
+        )
+    )
+    print(
         "  silence       = %ss (threshold %.3f)"
         % (config.stream_silence_seconds, config.stream_threshold)
     )
@@ -264,6 +272,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
     mode = args.mode or config.hotkey_mode
     if args.stream is not None:
         config.streaming = bool(args.stream)
+    if args.preview is not None:
+        config.preview = bool(args.preview)
     if args.device is not None:
         config.device = args.device
     if args.device_key is not None:
@@ -297,7 +307,17 @@ def _cmd_run(args: argparse.Namespace) -> int:
         if tray is not None:
             tray.set_state(state)
 
-    app = DictationApp(config, client=client, on_state=ui_state, log=print)
+    def ui_partial(text: str) -> None:
+        if overlay is not None and text:
+            overlay.show("recording", text)
+
+    app = DictationApp(
+        config,
+        client=client,
+        on_state=ui_state,
+        on_partial=ui_partial,
+        log=print,
+    )
 
     def on_result(status: str, text: str) -> None:
         if overlay is None:
@@ -372,11 +392,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     ui_label = "overlay" if overlay is not None else "console"
     print(
-        "READY hotkey=%s mode=%s stream=%s core=%s:%d inject=%s ui=%s quit=%s"
+        "READY hotkey=%s mode=%s stream=%s preview=%s core=%s:%d inject=%s ui=%s quit=%s"
         % (
             config.hotkey,
             mode,
             "on" if config.streaming else "off",
+            "on" if config.preview else "off",
             config.host,
             config.port,
             config.inject_method,
@@ -481,6 +502,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="type speech segments while recording (default: config)",
+    )
+    run.add_argument(
+        "--preview",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="show live text in the overlay while speaking (default: config)",
     )
     run.add_argument(
         "--device",

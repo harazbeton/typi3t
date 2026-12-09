@@ -80,6 +80,9 @@ class FakeStreamClient:
 
 
 class PassthroughSegmenter:
+    active = False
+    buffered_seconds = 0.0
+
     def __init__(self):
         self.flushed = 0
 
@@ -90,12 +93,16 @@ class PassthroughSegmenter:
         self.flushed += 1
         return None
 
+    def preview_pcm(self, max_seconds=None):
+        return b""
+
 
 class StreamingAppTests(unittest.TestCase):
     def _app(self, recorder=None, client=None, injector=None, segmenter=None, real_segmenter=False, **config):
         recorder = recorder or FakeStreamRecorder()
         client = client or FakeStreamClient()
         injected = []
+        partials = []
 
         def default_injector(text, method="sendinput"):
             injected.append((text, method))
@@ -110,13 +117,15 @@ class StreamingAppTests(unittest.TestCase):
             recorder_factory=lambda: recorder,
             injector=injector or default_injector,
             log=lambda _message: None,
+            on_state=None,
+            on_partial=partials.append,
             segmenter_factory=factory,
             poll_interval=0.01,
         )
-        return app, recorder, client, injected
+        return app, recorder, client, injected, partials
 
     def test_types_segments_before_release(self):
-        app, recorder, client, injected = self._app()
+        app, recorder, client, injected, _partials = self._app()
 
         self.assertEqual(app.start(), "recording")
         recorder.push(b"one")
@@ -131,7 +140,7 @@ class StreamingAppTests(unittest.TestCase):
         self.assertEqual(app.last_text, "سلام دنیا")
 
     def test_stop_uses_halt_and_flushes_tail(self):
-        app, recorder, client, injected = self._app()
+        app, recorder, client, injected, _partials = self._app()
 
         app.start()
         recorder.push(b"tail")
@@ -143,7 +152,7 @@ class StreamingAppTests(unittest.TestCase):
         self.assertEqual(app.last_text, "سلام")
 
     def test_no_speech_reports_empty_transcript(self):
-        app, _recorder, client, injected = self._app()
+        app, _recorder, client, injected, _partials = self._app()
 
         app.start()
         self.assertEqual(app.stop(), "empty_transcript")
@@ -152,7 +161,7 @@ class StreamingAppTests(unittest.TestCase):
 
     def test_core_error_is_reported(self):
         client = FakeStreamClient(error=CoreError("NETWORK_ERROR", "down"))
-        app, recorder, _client, injected = self._app(client=client)
+        app, recorder, _client, injected, _partials = self._app(client=client)
 
         app.start()
         recorder.push(b"one")
@@ -164,7 +173,7 @@ class StreamingAppTests(unittest.TestCase):
         def broken(text, method="sendinput"):
             raise InjectionError("no", code="TARGET_SENSITIVE")
 
-        app, recorder, _client, _injected = self._app(injector=broken)
+        app, recorder, _client, _injected, _partials = self._app(injector=broken)
 
         app.start()
         recorder.push(b"one")
@@ -180,7 +189,7 @@ class StreamingAppTests(unittest.TestCase):
 
         recorder = FakeStreamRecorder()
         client = FakeStreamClient(texts=["یک", "دو"])
-        app, _recorder, _client, injected = self._app(
+        app, _recorder, _client, injected, _partials = self._app(
             recorder=recorder,
             client=client,
             real_segmenter=True,
@@ -200,7 +209,7 @@ class StreamingAppTests(unittest.TestCase):
         self.assertEqual(injected, [("یک ", "sendinput"), ("دو ", "sendinput")])
 
     def test_cancel_does_not_type_remaining_audio(self):
-        app, recorder, _client, injected = self._app()
+        app, recorder, _client, injected, _partials = self._app()
 
         app.start()
         recorder.push(b"one")
@@ -208,6 +217,50 @@ class StreamingAppTests(unittest.TestCase):
 
         self.assertTrue(recorder.cancelled)
         self.assertEqual(injected, [])
+
+    def test_preview_shows_text_without_typing(self):
+        def voice(samples=320):
+            return (4000).to_bytes(2, "little", signed=True) * samples
+
+        recorder = FakeStreamRecorder()
+        client = FakeStreamClient(texts=["پیش‌نمایش"])
+        app, _recorder, _client, injected, partials = self._app(
+            recorder=recorder,
+            client=client,
+            real_segmenter=True,
+            preview=True,
+            preview_interval_seconds=0.01,
+            preview_window_seconds=4.0,
+            stream_silence_seconds=0.5,
+            stream_min_seconds=0.01,
+            stream_threshold=0.05,
+            stream_max_seconds=10.0,
+        )
+
+        app.start()
+        recorder.push(voice() * 60)  # 1.2s of continuous speech
+        self.assertTrue(wait_until(lambda: "پیش‌نمایش" in partials))
+        self.assertEqual(injected, [])
+        app.stop()
+
+    def test_preview_can_be_disabled(self):
+        def voice(samples=320):
+            return (4000).to_bytes(2, "little", signed=True) * samples
+
+        recorder = FakeStreamRecorder()
+        app, _recorder, client, _injected, partials = self._app(
+            recorder=recorder,
+            real_segmenter=True,
+            preview=False,
+            preview_interval_seconds=0.01,
+            stream_threshold=0.05,
+        )
+
+        app.start()
+        recorder.push(voice() * 60)
+        self.assertFalse(wait_until(lambda: bool(partials), 0.2))
+        self.assertEqual(client.segments, [])
+        app.stop()
 
 
 if __name__ == "__main__":

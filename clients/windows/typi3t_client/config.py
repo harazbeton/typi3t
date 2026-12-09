@@ -36,6 +36,9 @@ class ClientConfig:
     stream_silence_seconds: float = 0.7
     stream_min_seconds: float = 0.3
     stream_max_seconds: float = 10.0
+    preview: bool = True
+    preview_interval_seconds: float = 1.5
+    preview_window_seconds: float = 4.0
 
     def validate(self) -> None:
         if not self.host:
@@ -64,6 +67,10 @@ class ClientConfig:
             raise ConfigError("stream_min_seconds must be positive")
         if self.stream_max_seconds < self.stream_min_seconds:
             raise ConfigError("stream_max_seconds must be >= stream_min_seconds")
+        if self.preview_interval_seconds <= 0:
+            raise ConfigError("preview_interval_seconds must be positive")
+        if self.preview_window_seconds <= 0:
+            raise ConfigError("preview_window_seconds must be positive")
 
 
 def config_dir() -> Path:

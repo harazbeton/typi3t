@@ -40,6 +40,7 @@ class DictationApp:
         injector=inject_text,
         log=print,
         on_state=None,
+        on_partial=None,
         segmenter_factory=None,
         poll_interval: float = 0.1,
     ) -> None:
@@ -54,6 +55,7 @@ class DictationApp:
         self._injector = injector
         self._log = log
         self._on_state = on_state
+        self._on_partial = on_partial
         self._segmenter_factory = segmenter_factory or self._default_segmenter
         self._poll_interval = max(0.01, float(poll_interval))
         self._lock = threading.Lock()
@@ -66,6 +68,7 @@ class DictationApp:
         self._stream_parts: list[str] = []
         self._stream_error = ""
         self._stream_error_code = ""
+        self._preview_error = ""
 
     def _default_recorder(self, index: int | None = None) -> MicRecorder:
         return MicRecorder(
@@ -141,6 +144,14 @@ class DictationApp:
                 self._on_state(value)
             except Exception:  # noqa: BLE001 - state callbacks must not break dictation
                 pass
+
+    def _emit_partial(self, text: str) -> None:
+        if self._on_partial is None:
+            return
+        try:
+            self._on_partial(text)
+        except Exception:  # noqa: BLE001 - preview must never break dictation
+            pass
 
     def _finish(self, status: str, text: str = "") -> str:
         self.last_status = status
@@ -277,6 +288,7 @@ class DictationApp:
             self._stream_parts = []
             self._stream_error = ""
             self._stream_error_code = ""
+            self._preview_error = ""
             stop_event = threading.Event()
             self._stream_stop = stop_event
             self._stream_cancel = threading.Event()
@@ -334,9 +346,15 @@ class DictationApp:
 
     def _stream_loop(self, recorder, stop_event: threading.Event) -> None:
         segmenter = self._segmenter_factory()
+        interval = max(0.1, float(self.config.preview_interval_seconds))
+        preview_due = time.monotonic() + interval
         try:
             while not stop_event.wait(self._poll_interval):
-                self._stream_drain(recorder, segmenter)
+                emitted = self._stream_drain(recorder, segmenter)
+                if emitted:
+                    preview_due = time.monotonic() + interval
+                elif self._maybe_preview(segmenter, preview_due):
+                    preview_due = time.monotonic() + interval
             self._stream_drain(recorder, segmenter)
             tail = segmenter.flush()
             if tail:
@@ -354,13 +372,59 @@ class DictationApp:
             self._stream_error_code = "core_failed"
             self._log("[stream] %s" % exc)
 
-    def _stream_drain(self, recorder, segmenter: SpeechSegmenter) -> None:
+    def _stream_drain(self, recorder, segmenter: SpeechSegmenter) -> int:
         pcm = recorder.pending()
         if not pcm:
-            return
+            return 0
         recorder.discard()
-        for segment in segmenter.feed(pcm):
+        segments = segmenter.feed(pcm)
+        for segment in segments:
             self._transcribe_and_type(segment)
+        if segments:
+            # The typed text supersedes any preview of the same audio.
+            self._emit_partial("")
+        return len(segments)
+
+    def _maybe_preview(self, segmenter: SpeechSegmenter, due_at: float) -> bool:
+        """Transcribe the unfinished utterance and show it in the overlay.
+
+        Preview is display-only: nothing is typed. It runs after segments were
+        drained, so typing keeps priority; each call costs one model inference
+        (about 0.5s for a 4s window on the reference machine).
+        """
+        if not self.config.preview:
+            return False
+        if time.monotonic() < due_at:
+            return False
+
+        active = bool(getattr(segmenter, "active", False))
+        buffered = float(getattr(segmenter, "buffered_seconds", 0.0))
+        if not active or buffered < 0.8:
+            return False
+
+        preview_pcm = getattr(segmenter, "preview_pcm", None)
+        if preview_pcm is None:
+            return False
+        pcm = preview_pcm(self.config.preview_window_seconds)
+        if not pcm:
+            return False
+
+        try:
+            event = self.client.deliver_sync(
+                pcm,
+                sample_rate=self.config.sample_rate,
+                language=self.config.language,
+            )
+        except Exception as exc:  # noqa: BLE001 - preview is optional
+            if not self._preview_error:
+                self._preview_error = str(exc)
+                self._log("[preview] %s" % exc)
+            return True
+
+        text = str(event.get("text") or "").strip()
+        if text and not self._stream_cancel.is_set():
+            self._emit_partial(text)
+        return True
 
     def _transcribe_and_type(self, segment: bytes) -> None:
         started = time.perf_counter()

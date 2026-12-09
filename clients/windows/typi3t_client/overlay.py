@@ -243,7 +243,7 @@ class Overlay:
 
         if self._state == "recording":
             self._started_at = time.monotonic()
-            detail_text = detail or format_elapsed(0)
+            detail_text = truncate(detail) if detail else format_elapsed(0)
         else:
             self._started_at = None
             detail_text = truncate(detail) if detail else ""
