@@ -12,7 +12,7 @@ from . import __version__
 from .asr import AsrError, AsrUnavailable, FakeTranscriber, ShenavaTranscriber
 from .audio import WavError, load_wav
 from .protocol import dumps, final
-from .text import normalize_persian
+from .text import normalize_persian, post_process
 
 
 def _add_backend_options(parser: argparse.ArgumentParser) -> None:
@@ -37,6 +37,11 @@ def _add_backend_options(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=4,
         help="sherpa-onnx thread count (default: 4)",
+    )
+    parser.add_argument(
+        "--no-fa-post",
+        action="store_true",
+        help="disable Persian post-processing (numbers, می/نمی joining)",
     )
 
 
@@ -100,6 +105,8 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
     transcriber = _make_transcriber(args)
     try:
         text = normalize_persian(transcriber.transcribe(clip))
+        if not args.no_fa_post:
+            text = post_process(text)
     finally:
         transcriber.close()
 
@@ -151,6 +158,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         host=args.host,
         port=args.port,
         token=token,
+        fa_post=not args.no_fa_post,
     )
 
     async def run() -> None:

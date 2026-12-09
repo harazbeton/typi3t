@@ -63,6 +63,7 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
 
+CF_TEXT = 1
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 EM_GETPASSWORDCHAR = 0x00D2
@@ -139,6 +140,8 @@ def _libs():
     user32.GetClipboardData.restype = wintypes.HANDLE
     user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
     user32.SetClipboardData.restype = wintypes.HANDLE
+    user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+    user32.EnumClipboardFormats.restype = wintypes.UINT
 
     kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
     kernel32.GlobalAlloc.restype = wintypes.HANDLE
@@ -314,11 +317,47 @@ def release_modifiers() -> None:
     user32.SendInput(len(events), array, ctypes.sizeof(INPUT))
 
 
-def paste_text(text: str, restore: bool = True, restore_delay: float = 0.5) -> None:
+def clipboard_text_preserved() -> bool:
+    """Whether the clipboard content can be restored after a paste.
+
+    The clipboard can hold images, files or HTML; ``GetClipboardData`` only
+    gives us text, so restoring after overwriting non-text data would lose it.
+    Returns ``True`` when the clipboard is empty or text-only.
+    """
+    if not WINDOWS:
+        return False
+    user32, _ = _libs()
+    _open_clipboard(user32)
+    try:
+        formats: list[int] = []
+        value = 0
+        while len(formats) < 64:
+            value = user32.EnumClipboardFormats(value)
+            if not value:
+                break
+            formats.append(int(value))
+    finally:
+        user32.CloseClipboard()
+
+    if not formats:
+        return True
+    return CF_UNICODETEXT in formats or CF_TEXT in formats
+
+
+def paste_text(
+    text: str,
+    restore: bool = True,
+    restore_delay: float = 0.6,
+) -> None:
     """Put ``text`` on the clipboard and paste it with Ctrl+V."""
     previous = get_clipboard_text() if restore else None
     set_clipboard_text(text)
-    send_ctrl_v()
+    try:
+        send_ctrl_v()
+    except Exception:
+        if previous is not None:
+            _restore_clipboard(previous)
+        raise
 
     if restore and previous is not None:
         timer = threading.Timer(restore_delay, _restore_clipboard, args=(previous,))
@@ -420,6 +459,9 @@ def inject_text(
     if method == "sendinput":
         return send_text_sendinput(text)
     if method == "clipboard":
+        if not clipboard_text_preserved():
+            # An image/file is on the clipboard; overwriting it would lose it.
+            return send_text_sendinput(text)
         paste_text(text)
         return len(text.replace("\r\n", "\n"))
 

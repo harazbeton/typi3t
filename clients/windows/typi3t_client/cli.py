@@ -11,7 +11,15 @@ from pathlib import Path
 
 from . import __version__
 from .app import DictationApp
-from .capture import CaptureError, MicRecorder, default_input_device, list_input_devices
+from .capture import (
+    CaptureError,
+    MicRecorder,
+    default_input_device,
+    detect_best_device,
+    find_device,
+    list_input_devices,
+    probe_device,
+)
 from .config import ClientConfig, ConfigError, config_path, load_config, save_config
 from .controller import DictationController
 from .hotkey import HotkeyError, HotkeyListener, KeyboardHookListener
@@ -61,6 +69,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  language      = %s" % config.language)
     print("  sample_rate   = %s" % config.sample_rate)
     print("  device        = %s" % (config.device if config.device is not None else "<default>"))
+    print("  device_key    = %s" % (config.device_key or "<none>"))
     print("  inject_method = %s" % config.inject_method)
     print("  max_seconds   = %s" % config.max_seconds)
     print("  streaming     = %s" % ("on" if config.streaming else "off"))
@@ -88,9 +97,63 @@ def _cmd_devices(args: argparse.Namespace) -> int:
     for device in devices:
         marker = " (default)" if device.index == default_index else ""
         print(
-            "[%d] %s%s  channels=%d  rate=%.0f"
-            % (device.index, device.name, marker, device.channels, device.default_rate)
+            "[%d] %s%s  channels=%d  rate=%.0f  host=%s  key=%s"
+            % (
+                device.index,
+                device.name,
+                marker,
+                device.channels,
+                device.default_rate,
+                device.host_api or "?",
+                device.key,
+            )
         )
+    return 0
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    try:
+        devices = list_input_devices()
+    except CaptureError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
+
+    if not devices:
+        print("no input devices found")
+        return 1
+
+    pinned = find_device(args.device, args.device_key, devices)
+    candidates = [pinned] if pinned is not None else devices
+    best = None
+    best_level = -1.0
+    for device in candidates:
+        if device is None:
+            continue
+        try:
+            level = probe_device(device.index, seconds=args.seconds)
+        except CaptureError as exc:
+            print("[%d] %s -> %s" % (device.index, device.name, exc))
+            continue
+        print("[%d] %s -> peak %.3f" % (device.index, device.name, level))
+        if level > best_level:
+            best = device
+            best_level = level
+
+    if best is None:
+        print("no usable microphone")
+        return 1
+
+    print("best: [%d] %s (%s) peak %.3f" % (best.index, best.name, best.key, best_level))
+    if args.save:
+        try:
+            config = load_config(args.config)
+        except ConfigError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        config.device = best.index
+        config.device_key = best.key
+        saved = save_config(config, Path(args.config) if args.config else None)
+        print("config written to %s" % saved)
     return 0
 
 
@@ -201,6 +264,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     mode = args.mode or config.hotkey_mode
     if args.stream is not None:
         config.streaming = bool(args.stream)
+    if args.device is not None:
+        config.device = args.device
+    if args.device_key is not None:
+        config.device_key = args.device_key
 
     client = _client(config)
     try:
@@ -416,6 +483,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="type speech segments while recording (default: config)",
     )
     run.add_argument(
+        "--device",
+        type=int,
+        default=None,
+        help="override the microphone device index",
+    )
+    run.add_argument(
+        "--device-key",
+        default=None,
+        help="override the stable microphone key (name + host API)",
+    )
+    run.add_argument(
         "--quit-hotkey",
         default="ctrl+alt+shift+q",
         help="global hotkey that quits the client (default: ctrl+alt+shift+q)",
@@ -432,6 +510,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     devices = subparsers.add_parser("devices", help="list microphones")
     devices.set_defaults(func=_cmd_devices)
+
+    probe = subparsers.add_parser("probe", help="measure microphones and pick the strongest")
+    probe.add_argument("--device", type=int, default=None)
+    probe.add_argument("--device-key", default=None)
+    probe.add_argument("--seconds", type=float, default=0.35)
+    probe.add_argument("--save", action="store_true", help="pin the winner in the config")
+    probe.set_defaults(func=_cmd_probe)
 
     inject = subparsers.add_parser("inject", help="type text into the focused field")
     inject.add_argument("text")

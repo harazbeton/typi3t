@@ -5,7 +5,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "clients" / "windows"))
 
-from typi3t_client.capture import PcmBuffer, peak_level  # noqa: E402
+from typi3t_client.capture import (  # noqa: E402
+    InputDevice,
+    PcmBuffer,
+    device_chain,
+    find_device,
+    peak_level,
+)
 
 
 def pcm16(*values: int) -> bytes:
@@ -71,6 +77,42 @@ class PcmBufferTests(unittest.TestCase):
         self.assertEqual(len(buffer), 0)
         buffer.extend(b"y" * 10)
         self.assertEqual(buffer.pending(), b"y" * 10)
+
+
+class DeviceTests(unittest.TestCase):
+    def devices(self):
+        return [
+            InputDevice(0, "Mic", 1, 48000.0, "MME"),
+            InputDevice(1, "Mic", 1, 48000.0, "Windows WASAPI"),
+            InputDevice(2, "Webcam", 1, 44100.0, "MME"),
+        ]
+
+    def test_key_includes_host_api(self):
+        first, second = self.devices()[:2]
+        self.assertNotEqual(first.key, second.key)
+
+    def test_find_by_key_survives_index_changes(self):
+        devices = self.devices()
+        moved = [InputDevice(7, "Mic", 1, 48000.0, "Windows WASAPI")]
+        found = find_device(None, devices[1].key, moved)
+        self.assertIsNotNone(found)
+        self.assertEqual(found.index, 7)
+
+    def test_find_by_index_when_key_is_missing(self):
+        found = find_device(2, None, self.devices())
+        self.assertEqual(found.name, "Webcam")
+
+    def test_chain_prefers_pinned_then_siblings(self):
+        chain = device_chain(None, self.devices()[0].key, self.devices())
+        self.assertEqual(chain, [0, 1, None])
+
+    def test_chain_ends_with_default(self):
+        chain = device_chain(None, None, self.devices())
+        self.assertEqual(chain, [None])
+
+    def test_chain_deduplicates(self):
+        chain = device_chain(2, self.devices()[2].key, self.devices())
+        self.assertEqual(chain, [2, None])
 
 
 if __name__ == "__main__":

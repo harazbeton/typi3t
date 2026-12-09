@@ -145,6 +145,8 @@ python -m typi3t_client --config path\to\client.json run
 - **streaming پیش‌فرض روشن است:** متن در سکوت‌های کوتاه حین حرف‌زدن تایپ می‌شود؛ `run --no-stream` خاموشش می‌کند.
 - حالت جایگزین: `run --mode toggle`.
 - overlay همیشه‌بالا وضعیت ضبط و سطح صدا را نشان می‌دهد؛ tray اختیاری است.
+- **پس‌پردازش فارسی روشن است:** اعداد گفتاری → رقم و «می/نمی» جدا → چسبیده (`serve --no-fa-post` خاموشش می‌کند).
+- میکروفن پایدار: `python -m typi3t_client devices` و `python -m typi3t_client probe --save`.
 - خروج: `ctrl+alt+shift+q` یا منوی tray.
 - عیب‌یابی: `python -m typi3t_client selftest`
 - جزئیات: [clients/windows/README.md](clients/windows/README.md)

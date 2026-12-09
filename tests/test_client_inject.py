@@ -66,10 +66,23 @@ class InjectTextTests(unittest.TestCase):
 
     def test_clipboard_path(self):
         with mock.patch.object(inject, "is_foreground_sensitive", return_value=False):
-            with mock.patch.object(inject, "paste_text") as paste:
-                count = inject_text("سلام دنیا", method="clipboard")
+            with mock.patch.object(inject, "clipboard_text_preserved", return_value=True):
+                with mock.patch.object(inject, "paste_text") as paste:
+                    count = inject_text("سلام دنیا", method="clipboard")
         self.assertEqual(count, 9)
         paste.assert_called_once_with("سلام دنیا")
+
+    def test_clipboard_falls_back_when_nontext_data_is_present(self):
+        with mock.patch.object(inject, "is_foreground_sensitive", return_value=False):
+            with mock.patch.object(inject, "clipboard_text_preserved", return_value=False):
+                with mock.patch.object(
+                    inject, "send_text_sendinput", return_value=9
+                ) as sender:
+                    with mock.patch.object(inject, "paste_text") as paste:
+                        count = inject_text("سلام دنیا", method="clipboard")
+        self.assertEqual(count, 9)
+        paste.assert_not_called()
+        sender.assert_called_once_with("سلام دنیا")
 
     def test_unknown_method(self):
         with mock.patch.object(inject, "is_foreground_sensitive", return_value=False):

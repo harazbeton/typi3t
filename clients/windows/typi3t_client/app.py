@@ -2,14 +2,31 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 
-from .capture import CaptureError, MicRecorder
+from .capture import CaptureError, MicRecorder, device_chain, list_input_devices
 from .config import ClientConfig
 from .inject import InjectionError, inject_text, release_modifiers
 from .ipc import CoreError, VoiceClient
 from .streaming import SegmenterConfig, SpeechSegmenter
+
+
+def _accepts_device(factory) -> bool:
+    """Whether a recorder factory takes a device index argument."""
+    try:
+        signature = inspect.signature(factory)
+    except (TypeError, ValueError):
+        return False
+    for parameter in signature.parameters.values():
+        if parameter.kind in (
+            parameter.POSITIONAL_ONLY,
+            parameter.POSITIONAL_OR_KEYWORD,
+            parameter.VAR_POSITIONAL,
+        ):
+            return True
+    return False
 
 
 class DictationApp:
@@ -33,6 +50,7 @@ class DictationApp:
             token=config.token,
         )
         self._recorder_factory = recorder_factory or self._default_recorder
+        self._factory_takes_device = _accepts_device(self._recorder_factory)
         self._injector = injector
         self._log = log
         self._on_state = on_state
@@ -49,12 +67,17 @@ class DictationApp:
         self._stream_error = ""
         self._stream_error_code = ""
 
-    def _default_recorder(self) -> MicRecorder:
+    def _default_recorder(self, index: int | None = None) -> MicRecorder:
         return MicRecorder(
             sample_rate=self.config.sample_rate,
-            device=self.config.device,
+            device=index,
             max_seconds=self.config.max_seconds,
         )
+
+    def _new_recorder(self, index: int | None) -> MicRecorder:
+        if self._factory_takes_device:
+            return self._recorder_factory(index)
+        return self._recorder_factory()
 
     def _default_segmenter(self) -> SpeechSegmenter:
         return SpeechSegmenter(
@@ -70,6 +93,42 @@ class DictationApp:
     @property
     def streaming(self) -> bool:
         return bool(self.config.streaming)
+
+    def _open_recorder(self) -> tuple[MicRecorder | None, str]:
+        """Open the pinned microphone, falling back to siblings/default."""
+        try:
+            devices = list_input_devices()
+        except CaptureError as exc:
+            devices = []
+            self._log("[mic] %s" % exc)
+
+        last_error = ""
+        if self._factory_takes_device:
+            chain = device_chain(self.config.device, self.config.device_key, devices)
+        else:
+            chain = [self.config.device]
+        for index in chain:
+            try:
+                recorder = self._new_recorder(index)
+                recorder.start()
+            except CaptureError as exc:
+                last_error = str(exc)
+                self._log("[mic] device %s: %s" % (index, exc))
+                continue
+            except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
+                last_error = str(exc)
+                self._log("[mic] device %s: %s" % (index, exc))
+                continue
+
+            if index is not None and index != self.config.device:
+                match = next((item for item in devices if item.index == index), None)
+                if match is not None:
+                    self.config.device = match.index
+                    self.config.device_key = match.key
+                    self._log("[mic] using %s" % match.key)
+            return recorder, ""
+
+        return None, last_error
 
     @property
     def recording(self) -> bool:
@@ -113,14 +172,10 @@ class DictationApp:
             if self._recorder is not None:
                 return "recording"
 
-        try:
-            recorder = self._recorder_factory()
-            recorder.start()
-        except CaptureError as exc:
-            self._log("[mic] %s" % exc)
-            return self._finish("capture_failed")
-        except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
-            self._log("[mic] %s" % exc)
+        recorder, error = self._open_recorder()
+        if recorder is None:
+            if error:
+                self._log("[mic] %s" % error)
             return self._finish("capture_failed")
 
         with self._lock:
@@ -205,14 +260,10 @@ class DictationApp:
             if self._recorder is not None:
                 return "recording"
 
-        try:
-            recorder = self._recorder_factory()
-            recorder.start()
-        except CaptureError as exc:
-            self._log("[mic] %s" % exc)
-            return self._finish("capture_failed")
-        except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
-            self._log("[mic] %s" % exc)
+        recorder, error = self._open_recorder()
+        if recorder is None:
+            if error:
+                self._log("[mic] %s" % error)
             return self._finish("capture_failed")
 
         with self._lock:

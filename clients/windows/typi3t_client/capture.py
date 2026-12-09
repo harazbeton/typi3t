@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
 
 
@@ -60,6 +61,14 @@ class InputDevice:
     name: str
     channels: int
     default_rate: float
+    host_api: str = ""
+
+    @property
+    def key(self) -> str:
+        """Stable identifier that survives index changes between boots."""
+        if self.host_api:
+            return "%s [%s]" % (self.name, self.host_api)
+        return self.name
 
     def as_dict(self) -> dict:
         return {
@@ -67,6 +76,8 @@ class InputDevice:
             "name": self.name,
             "channels": self.channels,
             "default_rate": self.default_rate,
+            "host_api": self.host_api,
+            "key": self.key,
         }
 
 
@@ -85,6 +96,7 @@ def list_input_devices() -> list[InputDevice]:
     sd = _sounddevice()
     try:
         raw = sd.query_devices()
+        host_apis = sd.query_hostapis()
     except Exception as exc:  # noqa: BLE001 - PortAudio errors vary by platform
         raise CaptureError("cannot query audio devices: %s" % exc) from exc
 
@@ -93,15 +105,106 @@ def list_input_devices() -> list[InputDevice]:
         channels = int(item.get("max_input_channels", 0))
         if channels < 1:
             continue
+        host_index = int(item.get("hostapi", -1))
+        host_name = ""
+        if 0 <= host_index < len(host_apis):
+            host_name = str(host_apis[host_index].get("name", ""))
         devices.append(
             InputDevice(
                 index=index,
                 name=str(item.get("name", "")),
                 channels=channels,
                 default_rate=float(item.get("default_samplerate", 0.0)),
+                host_api=host_name,
             )
         )
     return devices
+
+
+def find_device(
+    index: int | None = None,
+    key: str | None = None,
+    devices: list[InputDevice] | None = None,
+) -> InputDevice | None:
+    """Find a device by its stable key first, then by raw index."""
+    available = devices if devices is not None else list_input_devices()
+    if key:
+        for device in available:
+            if device.key == key:
+                return device
+    if index is not None:
+        for device in available:
+            if device.index == index:
+                return device
+    return None
+
+
+def device_chain(
+    index: int | None = None,
+    key: str | None = None,
+    devices: list[InputDevice] | None = None,
+) -> list[int | None]:
+    """Try the pinned microphone, its other host APIs, then the default.
+
+    The same physical microphone is often exposed once per host API (MME,
+    WASAPI, WDM-KS, DirectSound); some of those paths refuse to open. A
+    failure on one path must not take dictation down.
+    """
+    available = devices if devices is not None else list_input_devices()
+    wanted = find_device(index, key, available)
+
+    chain: list[int | None] = []
+    if wanted is not None:
+        chain.append(wanted.index)
+        chain.extend(
+            device.index
+            for device in available
+            if device.name == wanted.name and device.index != wanted.index
+        )
+    chain.append(None)
+
+    unique: list[int | None] = []
+    for item in chain:
+        if item not in unique:
+            unique.append(item)
+    return unique
+
+
+def probe_device(index: int, seconds: float = 0.35, sample_rate: int = 16000) -> float:
+    """Open a device briefly and return the peak level of the last moments."""
+    recorder = MicRecorder(
+        sample_rate=sample_rate,
+        device=index,
+        max_seconds=max(1.0, seconds * 2.0),
+    )
+    recorder.start()
+    try:
+        time.sleep(max(0.05, seconds))
+        pcm = recorder.pending()
+    finally:
+        recorder.cancel()
+
+    tail_bytes = int(sample_rate * 2 * 0.2)
+    return peak_level(pcm[-tail_bytes:] if tail_bytes else pcm)
+
+
+def detect_best_device(
+    devices: list[InputDevice] | None = None,
+    seconds: float = 0.35,
+) -> InputDevice | None:
+    """Probe every microphone and return the one with the strongest signal."""
+    available = devices if devices is not None else list_input_devices()
+    best: InputDevice | None = None
+    best_level = -1.0
+    for device in available:
+        try:
+            level = probe_device(device.index, seconds=seconds)
+        except CaptureError:
+            continue
+        if level > best_level:
+            best = device
+            best_level = level
+    return best
 
 
 def default_input_device() -> InputDevice | None:

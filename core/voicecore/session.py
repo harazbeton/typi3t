@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from .audio import AudioClip
 from .asr import Transcriber
 from .protocol import final
-from .text import normalize_persian
+from .text import normalize_persian, post_process
 
 
 class SessionError(RuntimeError):
@@ -21,6 +21,7 @@ class SessionConfig:
     language: str = "fa"
     sample_rate: int = 16000
     max_seconds: float = 120.0
+    post_process: bool = True
 
 
 class DictationSession:
@@ -71,6 +72,8 @@ class DictationSession:
             channels=1,
         )
         text = normalize_persian(self.transcriber.transcribe(clip))
+        if self.config.post_process and self.config.language.lower().startswith("fa"):
+            text = post_process(text)
         return final(
             self.config.session_id,
             segment=0,

@@ -43,12 +43,14 @@ class VoiceServer:
         port: int = 0,
         token: str | None = None,
         server_version: str = "0.1.0",
+        fa_post: bool = True,
     ) -> None:
         self.transcriber = transcriber
         self.host = host
         self.port = port
         self.token = token
         self.server_version = server_version
+        self.fa_post = bool(fa_post)
         self._server: Any | None = None
 
     async def start(self) -> "VoiceServer":
@@ -167,6 +169,7 @@ class VoiceServer:
                             session_id=message["session_id"],
                             mode=message.get("mode", "dictation"),
                             language=message.get("language", "fa"),
+                            post_process=self.fa_post,
                         ),
                         self.transcriber,
                     )
