@@ -152,9 +152,10 @@ def client_command(
         else:
             base = [sys.executable, "-m", "typi3t_client"]
     rest = list(passthrough)
-    if rest and rest[0] == "run":
-        rest = rest[1:]
-    return base + ["--config", str(config), "run"] + rest
+    subcommand = "run"
+    if rest and rest[0] in ("run", "testbox"):
+        subcommand = rest.pop(0)
+    return base + ["--config", str(config), subcommand] + rest
 
 
 def port_open(host: str, port: int, timeout: float = 0.25) -> bool:

@@ -22,6 +22,11 @@ def wait_until(predicate, timeout: float = 2.0) -> bool:
     return predicate()
 
 
+def audio(seconds: float = 0.2) -> bytes:
+    """PCM16 payload of the given length (content is irrelevant for doubles)."""
+    return b"\x01\x00" * int(16000 * seconds)
+
+
 class FakeStreamRecorder:
     """Recorder double with explicit pending/discard/halt semantics."""
 
@@ -128,12 +133,12 @@ class StreamingAppTests(unittest.TestCase):
         app, recorder, client, injected, _partials = self._app()
 
         self.assertEqual(app.start(), "recording")
-        recorder.push(b"one")
-        self.assertTrue(wait_until(lambda: len(client.segments) == 1))
+        recorder.push(audio())
+        self.assertTrue(wait_until(lambda: len(injected) == 1))
         self.assertEqual(injected, [("سلام ", "sendinput")])
 
-        recorder.push(b"two")
-        self.assertTrue(wait_until(lambda: len(client.segments) == 2))
+        recorder.push(audio(0.3))
+        self.assertTrue(wait_until(lambda: len(injected) == 2))
         self.assertEqual(injected, [("سلام ", "sendinput"), ("دنیا ", "sendinput")])
 
         self.assertEqual(app.stop(), "done")
@@ -143,7 +148,7 @@ class StreamingAppTests(unittest.TestCase):
         app, recorder, client, injected, _partials = self._app()
 
         app.start()
-        recorder.push(b"tail")
+        recorder.push(audio())
         self.assertEqual(app.stop(), "done")
 
         self.assertTrue(recorder.halted)
@@ -159,20 +164,39 @@ class StreamingAppTests(unittest.TestCase):
         self.assertEqual(client.segments, [])
         self.assertEqual(injected, [])
 
+    def test_short_audio_waits_for_more_speech(self):
+        app, recorder, client, injected, _partials = self._app(
+            stream_min_seconds=0.5
+        )
+
+        app.start()
+        recorder.push(audio(0.2))
+        self.assertTrue(wait_until(lambda: bytes(app._stream_buffer) == audio(0.2)))
+        self.assertEqual(client.segments, [])
+
+        recorder.push(audio(0.4))
+        self.assertTrue(wait_until(lambda: len(injected) == 1))
+        payload = client.segments[0][0]
+        margin = int(16000 * SEGMENT_PADDING_SECONDS) * 2
+        self.assertEqual(len(payload), len(audio(0.6)) + 2 * margin)
+        self.assertEqual(payload[:margin], b"\x00" * margin)
+        self.assertEqual(injected, [("سلام ", "sendinput")])
+        self.assertEqual(app.stop(), "done")
+
     def test_empty_segment_is_merged_into_the_next_one(self):
         client = FakeStreamClient(texts=["", "سلام"])
         app, recorder, client, injected, _partials = self._app(client=client)
 
         app.start()
-        recorder.push(b"one")
+        recorder.push(audio())
         self.assertTrue(wait_until(lambda: len(client.segments) == 1))
         self.assertEqual(injected, [])
-        self.assertEqual(app._stream_carry, b"one")
+        self.assertEqual(bytes(app._stream_buffer), audio())
 
-        recorder.push(b"two")
+        recorder.push(audio(0.3))
         self.assertTrue(wait_until(lambda: len(injected) == 1))
         self.assertEqual(injected[0], ("سلام ", "sendinput"))
-        self.assertEqual(app._stream_carry, b"")
+        self.assertEqual(bytes(app._stream_buffer), b"")
         self.assertEqual(app.stop(), "done")
         self.assertEqual(app.last_text, "سلام")
 
@@ -181,7 +205,7 @@ class StreamingAppTests(unittest.TestCase):
         app, recorder, client, injected, _partials = self._app(client=client)
 
         app.start()
-        recorder.push(b"one")
+        recorder.push(audio())
         self.assertTrue(wait_until(lambda: len(client.segments) == 1))
         self.assertEqual(app.stop(), "empty_transcript")
         self.assertEqual(len(client.segments), 2)
@@ -192,7 +216,7 @@ class StreamingAppTests(unittest.TestCase):
         app, recorder, _client, injected, _partials = self._app(client=client)
 
         app.start()
-        recorder.push(b"one")
+        recorder.push(audio())
         self.assertTrue(wait_until(lambda: app._stream_error != ""))
         self.assertEqual(app.stop(), "core_failed")
         self.assertEqual(injected, [])
@@ -204,7 +228,7 @@ class StreamingAppTests(unittest.TestCase):
         app, recorder, _client, _injected, _partials = self._app(injector=broken)
 
         app.start()
-        recorder.push(b"one")
+        recorder.push(audio())
         self.assertTrue(wait_until(lambda: app._stream_error != ""))
         self.assertEqual(app.stop(), "inject_failed")
 
@@ -227,12 +251,13 @@ class StreamingAppTests(unittest.TestCase):
         )
 
         app.start()
-        recorder.push(voice() + silence() * 4)
+        pushed = voice() + silence() * 4
+        recorder.push(pushed)
         self.assertTrue(wait_until(lambda: len(client.segments) == 1))
         payload = client.segments[0][0]
-        margin = int(16000 * SEGMENT_PADDING_SECONDS)
-        self.assertEqual(len(payload), len(voice()) + 2 * margin * 2)
-        self.assertTrue(payload.startswith(b"\x00" * margin * 2))
+        margin = int(16000 * SEGMENT_PADDING_SECONDS) * 2
+        self.assertEqual(len(payload), len(pushed) + 2 * margin)
+        self.assertTrue(payload.startswith(b"\x00" * margin))
 
         recorder.push(voice())
         self.assertEqual(app.stop(), "done")

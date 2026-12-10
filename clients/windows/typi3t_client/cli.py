@@ -259,6 +259,32 @@ STATUS_MESSAGES = {
 }
 
 
+def _cmd_testbox(args: argparse.Namespace) -> int:
+    if os.name != "nt":
+        print("error: the testbox command is only implemented on Windows", file=sys.stderr)
+        return 2
+
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 2
+
+    if args.stream is not None:
+        config.streaming = bool(args.stream)
+    if args.device is not None:
+        config.device = args.device
+    if args.device_key is not None:
+        config.device_key = args.device_key
+    if getattr(args, "wasapi", None) is not None:
+        config.prefer_wasapi = bool(args.wasapi)
+    mode = args.mode or config.hotkey_mode
+
+    from .testbox import run_testbox
+
+    return run_testbox(config, mode)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if os.name != "nt":
         print("error: the run command is only implemented on Windows", file=sys.stderr)
@@ -279,6 +305,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         config.device = args.device
     if args.device_key is not None:
         config.device_key = args.device_key
+    if getattr(args, "wasapi", None) is not None:
+        config.prefer_wasapi = bool(args.wasapi)
 
     client = _client(config)
     try:
@@ -522,12 +550,44 @@ def _build_parser() -> argparse.ArgumentParser:
         help="override the stable microphone key (name + host API)",
     )
     run.add_argument(
+        "--wasapi",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="prefer the WASAPI input path on Windows (default: config)",
+    )
+    run.add_argument(
         "--quit-hotkey",
         default="ctrl+alt+shift+q",
         help="global hotkey that quits the client (default: ctrl+alt+shift+q)",
     )
     run.add_argument("--no-quit-hotkey", action="store_true", help="disable the quit hotkey")
     run.set_defaults(func=_cmd_run)
+
+    testbox = subparsers.add_parser(
+        "testbox",
+        help="open a dialog that shows the mic level, transcript and typing",
+    )
+    testbox.add_argument(
+        "--mode",
+        choices=("push-to-talk", "toggle"),
+        default=None,
+        help="override hotkey_mode from the config",
+    )
+    testbox.add_argument(
+        "--stream",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="type speech segments while recording (default: config)",
+    )
+    testbox.add_argument("--device", type=int, default=None)
+    testbox.add_argument("--device-key", default=None)
+    testbox.add_argument(
+        "--wasapi",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="prefer the WASAPI input path on Windows (default: config)",
+    )
+    testbox.set_defaults(func=_cmd_testbox)
 
     once = subparsers.add_parser("once", help="record N seconds, transcribe, optionally inject")
     once.add_argument("--seconds", type=float, default=3.0)

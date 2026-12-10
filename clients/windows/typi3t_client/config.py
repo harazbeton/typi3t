@@ -28,6 +28,7 @@ class ClientConfig:
     sample_rate: int = 16000
     device: int | None = None
     device_key: str | None = None
+    prefer_wasapi: bool = True
     model_dir: str | None = None
     inject_method: str = "sendinput"
     max_seconds: float = 120.0
@@ -35,7 +36,7 @@ class ClientConfig:
     streaming: bool = True
     stream_threshold: float = 0.02
     stream_silence_seconds: float = 1.2
-    stream_min_seconds: float = 0.6
+    stream_min_seconds: float = 1.5
     stream_max_seconds: float = 10.0
     preview: bool = True
     preview_interval_seconds: float = 1.5
@@ -58,6 +59,8 @@ class ClientConfig:
             raise ConfigError("device must be a non-negative index or null")
         if self.device_key is not None and not isinstance(self.device_key, str):
             raise ConfigError("device_key must be a string or null")
+        if not isinstance(self.prefer_wasapi, bool):
+            raise ConfigError("prefer_wasapi must be a boolean")
         if self.model_dir is not None and not isinstance(self.model_dir, str):
             raise ConfigError("model_dir must be a string or null")
         if not self.hotkey:

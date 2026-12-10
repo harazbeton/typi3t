@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -170,6 +171,43 @@ def device_chain(
     return unique
 
 
+def host_api_name(device: int | None = None) -> str:
+    """Name of the host API behind a device (empty when unknown)."""
+    sd = _sounddevice()
+    try:
+        info = sd.query_devices(device)
+        return str(sd.query_hostapis(int(info["hostapi"])).get("name", ""))
+    except Exception:  # noqa: BLE001 - query failures must not break capture
+        return ""
+
+
+def default_wasapi_input() -> int | None:
+    """Index of the default input device on the WASAPI host API.
+
+    Windows applies the shared-mode audio engine on that path, which is the
+    same route browsers use; MME (PortAudio's default) is a legacy path that
+    often delivers quieter, noisier audio.
+    """
+    if os.name != "nt":
+        return None
+    sd = _sounddevice()
+    try:
+        host_apis = sd.query_hostapis()
+    except Exception:  # noqa: BLE001
+        return None
+    for hostapi in host_apis:
+        if "wasapi" not in str(hostapi.get("name", "")).lower():
+            continue
+        index = hostapi.get("default_input_device")
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            continue
+        if index >= 0:
+            return index
+    return None
+
+
 def probe_device(index: int, seconds: float = 0.35, sample_rate: int = 16000) -> float:
     """Open a device briefly and return the peak level of the last moments."""
     recorder = MicRecorder(
@@ -260,6 +298,7 @@ class MicRecorder:
         device: int | None = None,
         max_seconds: float = 120.0,
         block_ms: int = 20,
+        prefer_wasapi: bool = True,
     ) -> None:
         if sample_rate <= 0:
             raise CaptureError("sample_rate must be positive")
@@ -270,6 +309,7 @@ class MicRecorder:
 
         self.sample_rate = int(sample_rate)
         self.device = device
+        self.prefer_wasapi = bool(prefer_wasapi)
         self.max_frames = int(self.sample_rate * max_seconds)
         self.block_frames = max(1, int(self.sample_rate * block_ms / 1000))
 
@@ -310,6 +350,22 @@ class MicRecorder:
     def status(self) -> str:
         return self._status
 
+    @property
+    def host_api(self) -> str:
+        """Host API of the microphone that is actually open (diagnostics)."""
+        return host_api_name(self.device)
+
+    @property
+    def device_name(self) -> str:
+        """Name of the microphone that is actually open (diagnostics)."""
+        if self.device is None:
+            return ""
+        try:
+            sd = _sounddevice()
+            return str(sd.query_devices(self.device).get("name", ""))
+        except Exception:  # noqa: BLE001 - diagnostics must not fail
+            return ""
+
     def start(self) -> "MicRecorder":
         if self._recording:
             raise CaptureError("recorder is already running")
@@ -341,13 +397,30 @@ class MicRecorder:
             self._frames += take
             self._level = peak_level(data[-2048:])
 
+        device = self.device
+        extra_settings = None
+        if self.prefer_wasapi:
+            if device is None:
+                wasapi_default = default_wasapi_input()
+                if wasapi_default is not None:
+                    device = wasapi_default
+            if "wasapi" in host_api_name(device).lower():
+                try:
+                    extra_settings = sd.WasapiSettings(auto_convert=True)
+                except Exception:  # noqa: BLE001 - older PortAudio builds
+                    extra_settings = None
+        # Remember the device actually opened (WASAPI may replace the default),
+        # so the retry path and the diagnostics refer to the same microphone.
+        self.device = device
+
         try:
             self._stream = sd.InputStream(
                 samplerate=self.sample_rate,
                 channels=1,
                 dtype="int16",
                 blocksize=self.block_frames,
-                device=self.device,
+                device=device,
+                extra_settings=extra_settings,
                 callback=callback,
             )
             self._recording = True
@@ -355,7 +428,30 @@ class MicRecorder:
         except Exception as exc:  # noqa: BLE001 - PortAudio errors vary by platform
             self._recording = False
             self._stream = None
-            raise CaptureError("cannot start the microphone: %s" % exc) from exc
+            if extra_settings is not None:
+                # WASAPI refused the stream (auto_convert unsupported, device
+                # busy in shared mode...). Fall back to the plain path.
+                try:
+                    self._stream = sd.InputStream(
+                        samplerate=self.sample_rate,
+                        channels=1,
+                        dtype="int16",
+                        blocksize=self.block_frames,
+                        device=self.device,
+                        callback=callback,
+                    )
+                    self._recording = True
+                    self._stream.start()
+                except Exception as retry_exc:  # noqa: BLE001
+                    self._recording = False
+                    self._stream = None
+                    raise CaptureError(
+                        "cannot start the microphone: %s" % retry_exc
+                    ) from retry_exc
+            else:
+                raise CaptureError(
+                    "cannot start the microphone: %s" % exc
+                ) from exc
 
         return self
 

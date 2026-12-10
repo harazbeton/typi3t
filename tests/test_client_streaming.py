@@ -67,9 +67,17 @@ class SegmenterTests(unittest.TestCase):
         self.assertEqual(segments[0], VOICE * 3)
 
     def test_short_noise_is_ignored(self):
-        segmenter = SpeechSegmenter(config(min_seconds=0.05))
+        segmenter = SpeechSegmenter(config(min_seconds=0.05, keep_short=False))
         self.assertEqual(segmenter.feed(VOICE + SILENCE * 5), [])
         self.assertFalse(segmenter.active)
+
+    def test_short_speech_is_kept_for_the_next_segment(self):
+        segmenter = SpeechSegmenter(config(min_seconds=0.05))
+        self.assertEqual(segmenter.feed(VOICE + SILENCE * 5), [])
+        self.assertTrue(segmenter.active)
+
+        segments = segmenter.feed(VOICE * 5 + SILENCE * 5)
+        self.assertEqual(segments, [VOICE + SILENCE + VOICE * 5])
 
     def test_max_length_forces_a_segment(self):
         segmenter = SpeechSegmenter(config(max_seconds=0.05))

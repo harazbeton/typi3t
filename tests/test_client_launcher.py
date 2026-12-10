@@ -110,6 +110,12 @@ class CommandTests(unittest.TestCase):
             ],
         )
 
+    def test_client_command_accepts_testbox(self):
+        command = launcher.client_command(
+            Path("C:/cfg.json"), ["testbox", "--mode", "toggle"], "C:/client.exe"
+        )
+        self.assertEqual(command[:4], ["C:/client.exe", "--config", "C:\\cfg.json", "testbox"])
+
 
 class PortTests(unittest.TestCase):
     def test_wait_for_port_detects_exit(self):

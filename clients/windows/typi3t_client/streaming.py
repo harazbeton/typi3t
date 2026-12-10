@@ -91,6 +91,9 @@ class SegmenterConfig:
     silence_seconds: float = 0.7
     min_seconds: float = 0.3
     max_seconds: float = 10.0
+    # Keep speech shorter than ``min_seconds`` buffered instead of dropping it,
+    # so the next words join it rather than the audio disappearing.
+    keep_short: bool = True
 
     def __post_init__(self) -> None:
         if self.sample_rate <= 0:
@@ -221,5 +224,11 @@ class SpeechSegmenter:
             index for index, loud in enumerate(reversed(voice)) if loud
         )
         if last - first + 1 < self._min_frames:
+            if self.config.keep_short:
+                # Too short to stand alone: keep the voiced part buffered so
+                # the next words are transcribed together with it.
+                self._frames = frames[first : last + 1]
+                self._voice = voice[first : last + 1]
+                self._started = True
             return None
         return b"".join(frames[first : last + 1])

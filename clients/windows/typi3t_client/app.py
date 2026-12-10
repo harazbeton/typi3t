@@ -19,6 +19,7 @@ from .streaming import (
 
 SEGMENT_PADDING_SECONDS = 0.2
 SEGMENT_CARRY_LIMIT_SECONDS = 15.0
+SEGMENTER_MIN_SECONDS = 0.2
 
 
 def _accepts_device(factory) -> bool:
@@ -74,7 +75,7 @@ class DictationApp:
         self._stream_stop: threading.Event | None = None
         self._stream_cancel = threading.Event()
         self._stream_parts: list[str] = []
-        self._stream_carry = b""
+        self._stream_buffer = bytearray()
         self._stream_error = ""
         self._stream_error_code = ""
         self._preview_error = ""
@@ -84,6 +85,7 @@ class DictationApp:
             sample_rate=self.config.sample_rate,
             device=index,
             max_seconds=self.config.max_seconds,
+            prefer_wasapi=self.config.prefer_wasapi,
         )
 
     def _new_recorder(self, index: int | None) -> MicRecorder:
@@ -97,7 +99,9 @@ class DictationApp:
                 sample_rate=self.config.sample_rate,
                 threshold=self.config.stream_threshold,
                 silence_seconds=self.config.stream_silence_seconds,
-                min_seconds=self.config.stream_min_seconds,
+                # Only filter blips here; the app decides when enough audio
+                # has accumulated to be worth a transcription.
+                min_seconds=min(SEGMENTER_MIN_SECONDS, self.config.stream_min_seconds),
                 max_seconds=self.config.stream_max_seconds,
             )
         )
@@ -295,7 +299,7 @@ class DictationApp:
                 return "idle"
             self._recorder = recorder
             self._stream_parts = []
-            self._stream_carry = b""
+            self._stream_buffer = bytearray()
             self._stream_error = ""
             self._stream_error_code = ""
             self._preview_error = ""
@@ -368,10 +372,10 @@ class DictationApp:
             self._stream_drain(recorder, segmenter)
             tail = segmenter.flush()
             if tail:
-                self._transcribe_and_type(tail)
-            if self._stream_carry and not self._stream_cancel.is_set():
+                self._transcribe_buffer()
+            if self._stream_buffer and not self._stream_cancel.is_set():
                 # Nothing recognised the buffered audio yet; try once more.
-                self._transcribe_and_type(b"", keep_on_empty=False)
+                self._transcribe_buffer(final=True)
         except CoreError as exc:
             self._stream_error = str(exc)
             self._stream_error_code = "core_failed"
@@ -390,9 +394,14 @@ class DictationApp:
         if not pcm:
             return 0
         recorder.discard()
+        self._stream_buffer.extend(pcm)
+        limit = int(self.config.sample_rate * 2 * SEGMENT_CARRY_LIMIT_SECONDS)
+        overflow = len(self._stream_buffer) - limit
+        if overflow > 0:
+            del self._stream_buffer[:overflow]
         segments = segmenter.feed(pcm)
-        for segment in segments:
-            self._transcribe_and_type(segment)
+        for _segment in segments:
+            self._transcribe_buffer()
         if segments:
             # The typed text supersedes any preview of the same audio.
             self._emit_partial("")
@@ -439,10 +448,28 @@ class DictationApp:
             self._emit_partial(text)
         return True
 
-    def _transcribe_and_type(self, segment: bytes, keep_on_empty: bool = True) -> None:
+    def _transcribe_buffer(self, final: bool = False) -> None:
+        """Send the buffered raw audio to the core and type the transcript.
+
+        The buffer holds contiguous PCM from the current utterance, including
+        the silence that ended the last segment. Keeping it contiguous matters:
+        splicing trimmed fragments together confuses the CTC model.
+        """
+        audio = bytes(self._stream_buffer)
+        if not audio:
+            return
         started = time.perf_counter()
-        audio = self._stream_carry + segment
-        self._stream_carry = b""
+        min_bytes = int(self.config.sample_rate * 2 * self.config.stream_min_seconds)
+        if not final and len(audio) < min_bytes:
+            # The CTC model returns empty or garbled text for short clips;
+            # keep collecting until more speech has arrived (or the key is
+            # released, which forces a final attempt).
+            self._log(
+                "[asr] %.1fs collected; waiting for more speech"
+                % (len(audio) / (2 * self.config.sample_rate))
+            )
+            return
+
         payload = pad_pcm16(
             normalize_pcm16(audio),
             SEGMENT_PADDING_SECONDS,
@@ -455,17 +482,16 @@ class DictationApp:
         )
         text = str(event.get("text") or "").strip()
         if not text or self._stream_cancel.is_set():
-            limit = int(self.config.sample_rate * 2 * SEGMENT_CARRY_LIMIT_SECONDS)
-            if keep_on_empty and audio and len(audio) <= limit:
-                # Short or quiet fragments often transcribe to nothing; merge
-                # them into the next segment instead of dropping the speech.
-                self._stream_carry = audio
+            if final:
+                self._stream_buffer.clear()
+            else:
                 self._log(
-                    "[asr] %.1fs without text; keeping it for the next segment"
+                    "[asr] %.1fs without text; waiting for the next words"
                     % (len(audio) / (2 * self.config.sample_rate))
                 )
             return
 
+        self._stream_buffer.clear()
         release_modifiers()
         injected = self._injector(text + " ", method=self.config.inject_method)
         self._stream_parts.append(text)
@@ -483,7 +509,7 @@ class DictationApp:
             cancel_event = self._stream_cancel
 
         cancel_event.set()
-        self._stream_carry = b""
+        self._stream_buffer = bytearray()
         if stop_event is not None:
             stop_event.set()
         if thread is not None and thread.is_alive():
