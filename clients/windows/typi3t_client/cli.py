@@ -70,6 +70,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  sample_rate   = %s" % config.sample_rate)
     print("  device        = %s" % (config.device if config.device is not None else "<default>"))
     print("  device_key    = %s" % (config.device_key or "<none>"))
+    print("  model_dir     = %s" % (config.model_dir or "<unset>"))
     print("  inject_method = %s" % config.inject_method)
     print("  max_seconds   = %s" % config.max_seconds)
     print("  streaming     = %s" % ("on" if config.streaming else "off"))

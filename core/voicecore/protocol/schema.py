@@ -3,15 +3,33 @@
 from __future__ import annotations
 
 import json
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from .errors import ProtocolError
 
-SCHEMA_PATH = (
-    Path(__file__).resolve().parents[3] / "protocol" / "v1" / "control.schema.json"
-)
+_SCHEMA_RELATIVE = Path("protocol") / "v1" / "control.schema.json"
+
+
+def _schema_path() -> Path:
+    """Locate control.schema.json in the source tree or a frozen app."""
+    source = Path(__file__).resolve()
+    candidates = [
+        source.parents[3] / _SCHEMA_RELATIVE,
+        source.parents[2] / _SCHEMA_RELATIVE,
+    ]
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        candidates.append(Path(bundle) / _SCHEMA_RELATIVE)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+SCHEMA_PATH = _schema_path()
 
 
 @lru_cache(maxsize=1)

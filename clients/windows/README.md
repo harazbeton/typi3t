@@ -166,7 +166,8 @@ python -m typi3t_client run --mode toggle
 - تقسیم قطعه بر پایهٔ انرژی صدا (VAD ساده) است، نه VAD عصبی؛ در نویز شدید آستانه را بالا ببر.
 - push-to-talk از low-level keyboard hook استفاده می‌کند.
 - overlay روی مانیتور اصلی و پایین صفحه است (جابه‌جایی/چند‌مانیتور در آینده).
-- پوستهٔ Tauri نیازمند نصب Rust و MSVC Build Tools است و هنوز ساخته نشده.
+- پوستهٔ Tauri نیازمند نصب Rust و MSVC Build Tools است؛ برای توزیع فعلی استفاده نمی‌شود.
+- بستهٔ ویندوز با PyInstaller onedir + Inno Setup ساخته می‌شود: [packaging/README.md](packaging/README.md).
 
 ## تست
 
@@ -186,6 +187,7 @@ $env:TYPI3T_LIVE_UI="1"
 ```text
 typi3t_client/
 ├─ cli.py         # دستورها
+├─ launcher.py    # اجرای هسته + کلاینت با هم (بستهٔ ویندوز)
 ├─ app.py         # ماشین حالت start/stop + streaming
 ├─ streaming.py   # تقسیم صدا به قطعه‌های گفتاری (silence/max)
 ├─ controller.py  # صف thread-safe برای هات‌کی/tray

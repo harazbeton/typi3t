@@ -320,4 +320,45 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] بسته‌بندی PyInstaller onedir + Inno Setup per-user
 - [ ] partial واقعی/streaming مدل (پیش‌نمایش فعلی re-decode است)
 
+---
+
+## ۲۰۲۶-۱۲-۱۰ — بسته‌بندی ویندوز (PyInstaller onedir + Inno Setup)
+
+### انجام‌شده
+
+- `pyinstaller 6.22.3` در `.venv` و `Inno Setup 6.7.3` (winget) نصب شد (`%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe`).
+- `clients/windows/packaging/typi3t.spec`: سه exe در یک onedir —
+  - `typi3t-core.exe` (voicecore serve، `collect_all("sherpa_onnx")` + دادهٔ `protocol/v1`)
+  - `typi3t-client.exe` (کلاینت، `pystray._win32` و `PIL` از hookها)
+  - `typi3t.exe` (لانچر، فقط stdlib)
+- نقطه‌های ورود `entry_core.py` / `entry_client.py`: چون PyInstaller اسکریپت را `__main__` می‌سازد، `python -m pkg` و `from .cli import` داخل بسته شکسته بود (`ImportError: attempted relative import`). این دو فایل import مطلق انجام می‌دهند.
+- `build.ps1`: build + کپی اختیاری مدل (`-ModelDir`) + کامپایل نصب‌کننده (`-Installer`).
+- `typi3t.iss`: نصب per-user در `{localappdata}\Programs\typi3t`، بدون UAC، میان‌بر Start Menu و گزینهٔ Desktop.
+- `config.py`: کلید `model_dir` + اعتبارسنجی و نمایش در `config`.
+- `launcher.py`: ساخت/خواندن توکن در `client.json`، پیدا کردن مدل (`--model-dir` → config → `%LOCALAPPDATA%\typi3t\models\shenava` → `<app>\models\shenava` → `TYPI3T_MODEL_DIR`)، ارثی‌بردن پورت باز، انتظار تا ۱۲۰s، بستن هسته در پایان.
+- `schema.py`: یافتن `protocol/v1` در حالت frozen (`sys._MEIPASS`).
+- UTF-8 کنسول: `_enable_utf8_console()` به `voicecore/cli.py` و `launcher.py` اضافه شد (`SetConsoleOutputCP(65001)` در لانچر). بدون آن، `serve --help` و متن فارسی روی کنسول cp1252 کرش می‌کرد (`UnicodeEncodeError`).
+
+### تأیید
+
+- ۱۶۹ تست پاس (۲ skip: live)؛ ۱۳ تست لانچر.
+- بیلد موفق: `dist\typi3t` ≈ ۵۴۳MB با مدل (بدون مدل ≈ ۱۰۵MB)، نصب‌کننده `dist\installer\typi3t-setup-0.1.0.exe` ≈ ۴۱۰MB.
+- خروجی frozen: `typi3t-core.exe --version` و `typi3t-client.exe --version` → `0.1.0`؛ `serve --help` بدون کرش؛ `transcribe --backend shenava` روی WAV سکوت ≈۷s (بارگذاری مدل + DLLهای sherpa/onnxruntime)؛ `transcribe --backend fake --text "سلام دنیا ۱۲۳"` → «سلام دنیا 123».
+- `typi3t.exe --config <temp> --backend fake run --help`: هسته بالا آمد، پورت باز شد، کلاینت اجرا و خارج شد، هسته بسته شد (هیچ پروسه/پورت باقی نماند).
+
+### تصمیم‌ها
+
+- مدل داخل مخزن نیست؛ فقط هنگام build با `-ModelDir` در `dist` کپی می‌شود (نصب‌کنندهٔ نهایی آن را همراه دارد).
+- مدل در بستهٔ نصب داخل خود پوشهٔ برنامه است تا «نصب و اجرا» بدون تنظیم مدل کار کند.
+- console برای هر سه exe روشن است تا خطاها و لاگ دیده شود؛ حالت بی‌کنسول در فاز بعد.
+- امضا (Authenticode) و auto-update به فاز ۵ موکول شد.
+
+### باقی‌مانده
+
+- [ ] تست نصب واقعی روی ویندوز با نصب‌کننده و اجرای دیکته با میکروفن
+- [ ] آیکون اختصاصی (فعلاً آیکون پیش‌فرض PyInstaller/Inno)
+- [ ] امضای کد و کاهش هشدار SmartScreen
+- [ ] نسخهٔ بی‌کنسول + اجرای خودکار در شروع ویندوز (اختیاری)
+
+
 

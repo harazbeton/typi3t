@@ -28,6 +28,7 @@ class ClientConfig:
     sample_rate: int = 16000
     device: int | None = None
     device_key: str | None = None
+    model_dir: str | None = None
     inject_method: str = "sendinput"
     max_seconds: float = 120.0
     show_partial: bool = False
@@ -57,6 +58,8 @@ class ClientConfig:
             raise ConfigError("device must be a non-negative index or null")
         if self.device_key is not None and not isinstance(self.device_key, str):
             raise ConfigError("device_key must be a string or null")
+        if self.model_dir is not None and not isinstance(self.model_dir, str):
+            raise ConfigError("model_dir must be a string or null")
         if not self.hotkey:
             raise ConfigError("hotkey must not be empty")
         if not 0.0 <= self.stream_threshold <= 1.0:
