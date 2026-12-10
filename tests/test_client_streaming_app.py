@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "clients" / "windows"))
 
-from typi3t_client.app import DictationApp  # noqa: E402
+from typi3t_client.app import SEGMENT_PADDING_SECONDS, DictationApp  # noqa: E402
 from typi3t_client.config import ClientConfig  # noqa: E402
 from typi3t_client.inject import InjectionError  # noqa: E402
 from typi3t_client.ipc import CoreError  # noqa: E402
@@ -159,6 +159,34 @@ class StreamingAppTests(unittest.TestCase):
         self.assertEqual(client.segments, [])
         self.assertEqual(injected, [])
 
+    def test_empty_segment_is_merged_into_the_next_one(self):
+        client = FakeStreamClient(texts=["", "سلام"])
+        app, recorder, client, injected, _partials = self._app(client=client)
+
+        app.start()
+        recorder.push(b"one")
+        self.assertTrue(wait_until(lambda: len(client.segments) == 1))
+        self.assertEqual(injected, [])
+        self.assertEqual(app._stream_carry, b"one")
+
+        recorder.push(b"two")
+        self.assertTrue(wait_until(lambda: len(injected) == 1))
+        self.assertEqual(injected[0], ("سلام ", "sendinput"))
+        self.assertEqual(app._stream_carry, b"")
+        self.assertEqual(app.stop(), "done")
+        self.assertEqual(app.last_text, "سلام")
+
+    def test_carry_is_sent_once_more_on_stop(self):
+        client = FakeStreamClient(texts=["", ""])
+        app, recorder, client, injected, _partials = self._app(client=client)
+
+        app.start()
+        recorder.push(b"one")
+        self.assertTrue(wait_until(lambda: len(client.segments) == 1))
+        self.assertEqual(app.stop(), "empty_transcript")
+        self.assertEqual(len(client.segments), 2)
+        self.assertEqual(injected, [])
+
     def test_core_error_is_reported(self):
         client = FakeStreamClient(error=CoreError("NETWORK_ERROR", "down"))
         app, recorder, _client, injected, _partials = self._app(client=client)
@@ -201,7 +229,10 @@ class StreamingAppTests(unittest.TestCase):
         app.start()
         recorder.push(voice() + silence() * 4)
         self.assertTrue(wait_until(lambda: len(client.segments) == 1))
-        self.assertEqual(len(client.segments[0][0]), len(voice()))
+        payload = client.segments[0][0]
+        margin = int(16000 * SEGMENT_PADDING_SECONDS)
+        self.assertEqual(len(payload), len(voice()) + 2 * margin * 2)
+        self.assertTrue(payload.startswith(b"\x00" * margin * 2))
 
         recorder.push(voice())
         self.assertEqual(app.stop(), "done")

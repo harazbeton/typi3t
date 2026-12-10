@@ -10,7 +10,15 @@ from .capture import CaptureError, MicRecorder, device_chain, list_input_devices
 from .config import ClientConfig
 from .inject import InjectionError, inject_text, release_modifiers
 from .ipc import CoreError, VoiceClient
-from .streaming import SegmenterConfig, SpeechSegmenter
+from .streaming import (
+    SegmenterConfig,
+    SpeechSegmenter,
+    normalize_pcm16,
+    pad_pcm16,
+)
+
+SEGMENT_PADDING_SECONDS = 0.2
+SEGMENT_CARRY_LIMIT_SECONDS = 15.0
 
 
 def _accepts_device(factory) -> bool:
@@ -66,6 +74,7 @@ class DictationApp:
         self._stream_stop: threading.Event | None = None
         self._stream_cancel = threading.Event()
         self._stream_parts: list[str] = []
+        self._stream_carry = b""
         self._stream_error = ""
         self._stream_error_code = ""
         self._preview_error = ""
@@ -286,6 +295,7 @@ class DictationApp:
                 return "idle"
             self._recorder = recorder
             self._stream_parts = []
+            self._stream_carry = b""
             self._stream_error = ""
             self._stream_error_code = ""
             self._preview_error = ""
@@ -359,6 +369,9 @@ class DictationApp:
             tail = segmenter.flush()
             if tail:
                 self._transcribe_and_type(tail)
+            if self._stream_carry and not self._stream_cancel.is_set():
+                # Nothing recognised the buffered audio yet; try once more.
+                self._transcribe_and_type(b"", keep_on_empty=False)
         except CoreError as exc:
             self._stream_error = str(exc)
             self._stream_error_code = "core_failed"
@@ -426,15 +439,31 @@ class DictationApp:
             self._emit_partial(text)
         return True
 
-    def _transcribe_and_type(self, segment: bytes) -> None:
+    def _transcribe_and_type(self, segment: bytes, keep_on_empty: bool = True) -> None:
         started = time.perf_counter()
+        audio = self._stream_carry + segment
+        self._stream_carry = b""
+        payload = pad_pcm16(
+            normalize_pcm16(audio),
+            SEGMENT_PADDING_SECONDS,
+            self.config.sample_rate,
+        )
         event = self.client.deliver_sync(
-            segment,
+            payload,
             sample_rate=self.config.sample_rate,
             language=self.config.language,
         )
         text = str(event.get("text") or "").strip()
         if not text or self._stream_cancel.is_set():
+            limit = int(self.config.sample_rate * 2 * SEGMENT_CARRY_LIMIT_SECONDS)
+            if keep_on_empty and audio and len(audio) <= limit:
+                # Short or quiet fragments often transcribe to nothing; merge
+                # them into the next segment instead of dropping the speech.
+                self._stream_carry = audio
+                self._log(
+                    "[asr] %.1fs without text; keeping it for the next segment"
+                    % (len(audio) / (2 * self.config.sample_rate))
+                )
             return
 
         release_modifiers()
@@ -454,6 +483,7 @@ class DictationApp:
             cancel_event = self._stream_cancel
 
         cancel_event.set()
+        self._stream_carry = b""
         if stop_event is not None:
             stop_event.set()
         if thread is not None and thread.is_alive():

@@ -29,6 +29,60 @@ def frame_rms(pcm: bytes) -> float:
     return (total / count) ** 0.5 / 32768.0
 
 
+def normalize_pcm16(pcm: bytes, target_peak: float = 0.6, max_gain: float = 4.0) -> bytes:
+    """Raise the level of quiet audio before it reaches the recogniser.
+
+    Laptop microphones often deliver speech at -30 dBFS, and the CTC model
+    returns empty text for those fragments. Loud audio is returned unchanged.
+    """
+    if not pcm or target_peak <= 0 or max_gain <= 1.0:
+        return pcm
+    view = memoryview(pcm)
+    if view.nbytes % 2:
+        view = view[: view.nbytes - 1]
+    values = view.cast("h")
+    if not values:
+        return pcm
+
+    peak = 0
+    for value in values:
+        magnitude = -value if value < 0 else value
+        if magnitude > peak:
+            peak = magnitude
+    if peak == 0:
+        return pcm
+
+    gain = (min(1.0, target_peak) * 32767.0) / peak
+    gain = min(gain, max_gain)
+    if gain <= 1.05:
+        return pcm
+
+    scaled = bytearray(pcm)
+    out = memoryview(scaled).cast("h")
+    for index, value in enumerate(values):
+        result = int(value * gain)
+        if result > 32767:
+            result = 32767
+        elif result < -32768:
+            result = -32768
+        out[index] = result
+    return bytes(scaled)
+
+
+def pad_pcm16(pcm: bytes, seconds: float, sample_rate: int = 16000) -> bytes:
+    """Add leading and trailing silence.
+
+    The offline CTC model loses short words at the very start or end of a
+    clip; a few hundred milliseconds of margin fixes most of it.
+    """
+    if not pcm or seconds <= 0 or sample_rate <= 0:
+        return pcm
+    silence = b"\x00\x00" * int(sample_rate * seconds)
+    if not silence:
+        return pcm
+    return silence + pcm + silence
+
+
 @dataclass(frozen=True)
 class SegmenterConfig:
     sample_rate: int = 16000

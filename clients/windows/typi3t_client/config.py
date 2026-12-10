@@ -34,8 +34,8 @@ class ClientConfig:
     show_partial: bool = False
     streaming: bool = True
     stream_threshold: float = 0.02
-    stream_silence_seconds: float = 0.7
-    stream_min_seconds: float = 0.3
+    stream_silence_seconds: float = 1.2
+    stream_min_seconds: float = 0.6
     stream_max_seconds: float = 10.0
     preview: bool = True
     preview_interval_seconds: float = 1.5

@@ -9,6 +9,8 @@ from typi3t_client.streaming import (  # noqa: E402
     SegmenterConfig,
     SpeechSegmenter,
     frame_rms,
+    normalize_pcm16,
+    pad_pcm16,
 )
 
 SAMPLE_RATE = 1000  # keeps frames tiny and deterministic in tests
@@ -136,6 +138,38 @@ class SegmenterTests(unittest.TestCase):
         segmenter = SpeechSegmenter(config())
         segmenter.feed(SILENCE * 5)
         self.assertEqual(segmenter.preview_pcm(), b"")
+
+
+class AudioHelpersTests(unittest.TestCase):
+    def test_normalize_boosts_quiet_audio(self):
+        quiet = frame(8000, samples=4)
+        boosted = normalize_pcm16(quiet)
+        values = memoryview(boosted).cast("h")
+        self.assertEqual(max(abs(v) for v in values), 19660)
+
+    def test_normalize_respects_max_gain(self):
+        quiet = frame(100, samples=4)
+        values = memoryview(normalize_pcm16(quiet, max_gain=4.0)).cast("h")
+        self.assertEqual(max(abs(v) for v in values), 400)
+
+    def test_normalize_keeps_loud_audio(self):
+        loud = frame(30000, samples=4)
+        self.assertEqual(normalize_pcm16(loud), loud)
+
+    def test_normalize_ignores_silence(self):
+        self.assertEqual(normalize_pcm16(SILENCE), SILENCE)
+
+    def test_pad_adds_silence_on_both_sides(self):
+        padded = pad_pcm16(VOICE, 0.1, SAMPLE_RATE)
+        margin = int(SAMPLE_RATE * 0.1) * 2
+        self.assertEqual(len(padded), len(VOICE) + 2 * margin)
+        self.assertEqual(padded[margin:-margin], VOICE)
+        self.assertEqual(padded[:margin], b"\x00" * margin)
+        self.assertEqual(padded[-margin:], b"\x00" * margin)
+
+    def test_pad_without_seconds_is_a_noop(self):
+        self.assertEqual(pad_pcm16(VOICE, 0), VOICE)
+        self.assertEqual(pad_pcm16(b"", 0.2, SAMPLE_RATE), b"")
 
 
 if __name__ == "__main__":

@@ -39,8 +39,8 @@ python -m typi3t_client config            # نمایش مقدارها
   "show_partial": false,
   "streaming": true,
   "stream_threshold": 0.02,
-  "stream_silence_seconds": 0.7,
-  "stream_min_seconds": 0.3,
+  "stream_silence_seconds": 1.2,
+  "stream_min_seconds": 0.6,
   "stream_max_seconds": 10.0,
   "preview": true,
   "preview_interval_seconds": 1.5,
@@ -74,9 +74,11 @@ python -m typi3t_client run --device-key "Microphone (Realtek) [Windows WASAPI]"
 
 پیش‌فرض `streaming=true` است: هنگام نگه‌داشتن هات‌کی، صدا به قطعه‌های گفتاری تقسیم می‌شود و هر قطعه **بلافاصله** تبدیل و تایپ می‌شود؛ رهاکردن کلید فقط بقیهٔ صدا را تمام می‌کند.
 
-- قطعه وقتی تمام می‌شود که ۰٫۷ ثانیه سکوت باشد (`stream_silence_seconds`).
+- قطعه وقتی تمام می‌شود که ۱٫۲ ثانیه سکوت باشد (`stream_silence_seconds`).
 - اگر پیوسته حرف بزنی، هر ۱۰ ثانیه یک‌بار قطعه بسته می‌شود (`stream_max_seconds`).
 - `stream_threshold` آستانهٔ صدا (RMS نرمال‌شده ۰..۱) است؛ در محیط پرنویز کمی بالاتر بگذار.
+- هر قطعه قبل از ارسال به هسته ۰٫۲ ثانیه سکوت در دو سر می‌گیرد و اگر دامنه‌اش کم باشد تا سقف ۴× تقویت می‌شود (مدل CTC روی قطعه‌های کوتاه/کم‌صدا متن خالی می‌دهد).
+- اگر رونویسی یک قطعه خالی برگردد، صدایش دور ریخته نمی‌شود و به قطعهٔ بعدی می‌چسبد (تا سقف ۱۵ ثانیه).
 - خاموش‌کردن: `run --no-stream` یا `"streaming": false` (آن‌وقت متن فقط بعد از رهاکردن کلید تایپ می‌شود).
 
 ### پیش‌نمایش زنده در overlay
