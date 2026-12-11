@@ -55,6 +55,27 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             ClientConfig(hotkey_mode="shout").validate()
 
+    def test_backend_defaults_to_shenava(self):
+        self.assertEqual(ClientConfig().backend, "shenava")
+
+    def test_rejects_unknown_backend(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(backend="whisper").validate()
+
+    def test_accepts_tinyasr_settings(self):
+        config = ClientConfig(
+            backend="tinyasr",
+            tinyasr_dir="C:/models/tinyasr",
+            tinyasr_beam=2,
+            tinyasr_langs="fa",
+        )
+        config.validate()
+        self.assertEqual(config.backend, "tinyasr")
+
+    def test_rejects_negative_tinyasr_beam(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(tinyasr_beam=-1).validate()
+
     def test_rejects_bad_stream_settings(self):
         with self.assertRaises(ConfigError):
             ClientConfig(stream_threshold=2.0).validate()

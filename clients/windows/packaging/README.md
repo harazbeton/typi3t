@@ -45,7 +45,11 @@ cd clients\windows\packaging
 .\build.ps1                                            # فقط exeها
 .\build.ps1 -ModelDir C:\models\shenava                # + کپی مدل داخل بسته
 .\build.ps1 -ModelDir C:\models\shenava -Installer     # + نصب‌کننده
+.\build.ps1 -ModelDir C:\models\shenava -TinyAsrDir .\models\tinyasr   # + موتور اختیاری
 ```
+
+> `-TinyAsrDir` اختیاری است؛ tinyasr و مدلش **GPL-3.0** هستند و به‌طور پیش‌فرض
+> بسته‌بندی نمی‌شوند (نگاه کن به `THIRD_PARTY_NOTICES.md`).
 
 خروجی نصب‌کننده: `dist\installer\typi3t-setup-<version>.exe`
 
@@ -62,11 +66,19 @@ cd clients\windows\packaging
 5. هسته را با `serve --backend shenava` اجرا می‌کند، تا باز شدن پورت صبر می‌کند (تا ۱۲۰ ثانیه؛ بارگذاری مدل)، بعد `typi3t-client.exe ... run` را اجرا می‌کند.
 6. با خروج کلاینت، هسته هم بسته می‌شود.
 
+اگر در `client.json` مقدار `"backend": "tinyasr"` باشد (یا `--backend tinyasr` بدهی)،
+مسیر `tinyasr_dir` پیدا و پرچم‌های `--tinyasr-dir --beam --langs` به هسته پاس می‌شوند.
+لانچر یک **mutex تک‌نمونه‌ای** دارد؛ اجرای دوباره با پیام `already running` خارج می‌شود
+(با `--allow-multiple` می‌شود نادیده گرفت). اجرا در Startup ویندوز:
+`typi3t.exe --autostart enable|disable|status`.
+
 گزینه‌های مفید:
 
 ```powershell
 .\typi3t.exe --model-dir C:\models\shenava --mode toggle --no-preview
 .\typi3t.exe --backend fake          # فقط برای آزمون محیط، بدون مدل
+.\typi3t.exe --backend tinyasr --tinyasr-dir .\models\tinyasr
+.\typi3t.exe --autostart enable
 ```
 
 > `--mode`, `--no-preview`, `--no-overlay` و بقیهٔ گزینه‌های `run` مستقیم به کلاینت پاس می‌شوند.

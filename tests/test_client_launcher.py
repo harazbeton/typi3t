@@ -1,3 +1,4 @@
+import argparse
 import json
 import socket
 import sys
@@ -74,6 +75,75 @@ class ModelTests(unittest.TestCase):
             self.assertIsNone(launcher.resolve_model_dir({}, None, Path(tmp)))
 
 
+class TinyAsrTests(unittest.TestCase):
+    def test_valid_tinyasr_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            self.assertFalse(launcher.valid_tinyasr_dir(path))
+            for name in ("tinyasr.dll", "en-fa.tzf"):
+                (path / name).write_bytes(b"x")
+            self.assertFalse(launcher.valid_tinyasr_dir(path))
+            (path / "silero_vad.onnx").write_bytes(b"x")
+            self.assertTrue(launcher.valid_tinyasr_dir(path))
+            self.assertFalse(launcher.valid_tinyasr_dir(None))
+
+    def test_explicit_tinyasr_dir_wins(self):
+        data = {"tinyasr_dir": "C:/configured"}
+        self.assertEqual(
+            launcher.resolve_tinyasr_dir(data, "C:/explicit", Path("C:/app")),
+            Path("C:/explicit"),
+        )
+
+    def test_configured_tinyasr_dir(self):
+        data = {"tinyasr_dir": "C:/configured"}
+        self.assertEqual(
+            launcher.resolve_tinyasr_dir(data, None, Path("C:/app")),
+            Path("C:/configured"),
+        )
+
+    def test_core_command_tinyasr(self):
+        command = launcher.core_command(
+            "tinyasr",
+            "127.0.0.1",
+            8765,
+            "t",
+            None,
+            "C:/core.exe",
+            tinyasr_dir=Path("C:/models/tinyasr"),
+            beam=2,
+            langs="fa",
+        )
+        self.assertIn("--tinyasr-dir", command)
+        self.assertIn("--beam", command)
+        self.assertEqual(command[command.index("--beam") + 1], "2")
+        self.assertNotIn("--model-dir", command)
+
+    def test_core_command_shenava_has_no_tinyasr_flags(self):
+        command = launcher.core_command(
+            "shenava", "127.0.0.1", 8765, "t", Path("C:/m"), "C:/core.exe"
+        )
+        self.assertNotIn("--tinyasr-dir", command)
+        self.assertNotIn("--beam", command)
+
+
+class BackendTests(unittest.TestCase):
+    def test_cli_flag_wins(self):
+        args = argparse.Namespace(backend="tinyasr")
+        self.assertEqual(launcher._resolve_backend(args, {"backend": "shenava"}), "tinyasr")
+
+    def test_config_is_used_when_no_flag(self):
+        args = argparse.Namespace(backend=None)
+        self.assertEqual(launcher._resolve_backend(args, {"backend": "tinyasr"}), "tinyasr")
+
+    def test_default_is_shenava(self):
+        args = argparse.Namespace(backend=None)
+        self.assertEqual(launcher._resolve_backend(args, {}), "shenava")
+
+    def test_unknown_config_value_falls_back(self):
+        args = argparse.Namespace(backend=None)
+        self.assertEqual(launcher._resolve_backend(args, {"backend": "nope"}), "shenava")
+
+
 class CommandTests(unittest.TestCase):
     def test_core_command_with_model(self):
         command = launcher.core_command(
@@ -115,6 +185,35 @@ class CommandTests(unittest.TestCase):
             Path("C:/cfg.json"), ["testbox", "--mode", "toggle"], "C:/client.exe"
         )
         self.assertEqual(command[:4], ["C:/client.exe", "--config", "C:\\cfg.json", "testbox"])
+
+
+class InstanceTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("win"), "windows only")
+    def test_second_instance_is_rejected(self):
+        name = "Local\\typi3t-test-mutex"
+        first = launcher.acquire_single_instance(name)
+        second = launcher.acquire_single_instance(name)
+        self.assertTrue(first)
+        self.assertIsNone(second)
+
+
+class AutostartTests(unittest.TestCase):
+    def test_enable_and_disable(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict("os.environ", {"APPDATA": tmp}):
+                path = launcher.autostart_path()
+                self.assertEqual(path.parent.name, "Startup")
+                self.assertEqual(path.name, "typi3t.cmd")
+                written = launcher.enable_autostart()
+                self.assertEqual(written, path)
+                content = path.read_text(encoding="utf-8")
+                self.assertIn("@echo off", content)
+                self.assertIn("start", content)
+                self.assertEqual(launcher.disable_autostart(), path)
+                self.assertFalse(path.exists())
+                self.assertIsNone(launcher.disable_autostart())
 
 
 class PortTests(unittest.TestCase):

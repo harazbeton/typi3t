@@ -183,6 +183,44 @@ python -m typi3t_client run --mode toggle
 - خروج بدون tray: هات‌کی `ctrl+alt+shift+q`.
 - غیرفعال‌کردن: `run --no-overlay` / `run --no-tray` / `run --no-quit-hotkey`.
 
+## انتخاب موتور تشخیص (backend)
+
+پیش‌فرض **Shenava** است و دست‌نخورده می‌ماند. یک موتور دوم **tinyasr** هم به‌صورت
+**اختیاری** اضافه شده تا بتوان عملکردش را روی صدای خودت بسنجی:
+
+```powershell
+# ۱) فایل‌های tinyasr را بگیر (DLL + مدل ۳۴MB + VAD؛ مجموعاً ~۳۸MB)
+.\scripts\get-tinyasr.ps1
+
+# ۲) موتور را انتخاب و در client.json ذخیره کن
+python -m typi3t_client config --backend tinyasr --tinyasr-dir models\tinyasr
+
+# ۳) برگشت به Shenava (پیش‌فرض)
+python -m typi3t_client config --backend shenava
+```
+
+یا یک‌باره بدون تغییر پیکربندی:
+
+```powershell
+python -m typi3t_client.launcher --backend tinyasr --tinyasr-dir models\tinyasr
+```
+
+| | Shenava (پیش‌فرض) | tinyasr (اختیاری) |
+|---|---|---|
+| مدل | ~۴۵۸MB (NeMo CTC) | ~۳۸MB (`en-fa.tzf`) |
+| سرعت روی همین لپ‌تاپ | ~۰٫۶s برای ۶ ثانیه صدا | ~۳٫۶–۵s برای ۶ ثانیه صدا |
+| زبان | فارسی | فارسی + انگلیسی |
+| مجوز | — | **GPL-3.0** |
+
+نکته‌ها:
+
+- tinyasr با **ctypes** و بدون بستهٔ پایتون اضافه بارگذاری می‌شود؛ فقط `numpy` لازم است.
+- `--beam` عرض جست‌وجو را تعیین می‌کند (پیش‌فرض ۴؛ `1` = حریص و سریع‌تر). `--langs fa`
+  پیش‌فرض است؛ با `fa,en` خودش زبان را حدس می‌زند (روی نمونه‌های فارسی گاهی اشتباه
+  به انگلیسی می‌رود، پس پیش‌فرض `fa` گذاشته شده).
+- چون tinyasr و مدلش **GPL-3.0** هستند، پیش‌فرض در نصب‌کننده بسته‌بندی نمی‌شود. برای
+  بیلد همراه آن: `build.ps1 -ModelDir ... -TinyAsrDir .\models\tinyasr`.
+
 ## دستورهای عیب‌یابی
 
 | دستور | کار |

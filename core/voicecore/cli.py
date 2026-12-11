@@ -9,7 +9,13 @@ import secrets
 import sys
 
 from . import __version__
-from .asr import AsrError, AsrUnavailable, FakeTranscriber, ShenavaTranscriber
+from .asr import (
+    AsrError,
+    AsrUnavailable,
+    FakeTranscriber,
+    ShenavaTranscriber,
+    TinyAsrTranscriber,
+)
 from .audio import WavError, load_wav
 from .protocol import dumps, final
 from .text import normalize_persian, post_process
@@ -28,7 +34,7 @@ def _enable_utf8_console() -> None:
 def _add_backend_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--backend",
-        choices=("fake", "shenava"),
+        choices=("fake", "shenava", "tinyasr"),
         default="fake",
         help="ASR backend (default: fake)",
     )
@@ -43,10 +49,26 @@ def _add_backend_options(parser: argparse.ArgumentParser) -> None:
         help="Shenava model directory (model.onnx + tokens.txt)",
     )
     parser.add_argument(
+        "--tinyasr-dir",
+        default=None,
+        help="tinyasr directory (tinyasr.dll + en-fa.tzf + silero_vad.onnx)",
+    )
+    parser.add_argument(
+        "--beam",
+        type=int,
+        default=4,
+        help="tinyasr beam width (0 default, 1 greedy; default: 4)",
+    )
+    parser.add_argument(
+        "--langs",
+        default="fa",
+        help="tinyasr languages, comma separated (default: fa; 'fa,en' lets it pick)",
+    )
+    parser.add_argument(
         "--threads",
         type=int,
         default=4,
-        help="sherpa-onnx thread count (default: 4)",
+        help="thread count for the ASR backend (default: 4)",
     )
     parser.add_argument(
         "--no-fa-post",
@@ -104,6 +126,16 @@ def _build_parser() -> argparse.ArgumentParser:
 def _make_transcriber(args: argparse.Namespace):
     if args.backend == "fake":
         return FakeTranscriber(args.text)
+
+    if args.backend == "tinyasr":
+        if not args.tinyasr_dir:
+            raise SystemExit("--tinyasr-dir is required for the tinyasr backend")
+        return TinyAsrTranscriber(
+            args.tinyasr_dir,
+            num_threads=args.threads,
+            beam=args.beam,
+            languages=args.langs,
+        )
 
     if not args.model_dir:
         raise SystemExit("--model-dir is required for the shenava backend")

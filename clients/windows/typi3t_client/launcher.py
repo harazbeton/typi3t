@@ -82,6 +82,15 @@ def _candidate_model_dirs(exe_dir: Path) -> list[Path]:
     return [Path(value) for value in values if value]
 
 
+def _candidate_tinyasr_dirs(exe_dir: Path) -> list[Path]:
+    values = [
+        os.environ.get("TYPI3T_TINYASR_DIR"),
+        str(exe_dir / "models" / "tinyasr"),
+        str(Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_DIR_NAME / "models" / "tinyasr"),
+    ]
+    return [Path(value) for value in values if value]
+
+
 def resolve_model_dir(data: dict, explicit: str | None, exe_dir: Path) -> Path | None:
     if explicit:
         return Path(explicit)
@@ -94,10 +103,31 @@ def resolve_model_dir(data: dict, explicit: str | None, exe_dir: Path) -> Path |
     return None
 
 
+def resolve_tinyasr_dir(data: dict, explicit: str | None, exe_dir: Path) -> Path | None:
+    if explicit:
+        return Path(explicit)
+    configured = data.get("tinyasr_dir")
+    if configured:
+        return Path(configured)
+    for candidate in _candidate_tinyasr_dirs(exe_dir):
+        if valid_tinyasr_dir(candidate):
+            return candidate
+    return None
+
+
 def valid_model_dir(path: Path | None) -> bool:
     return path is not None and (path / "model.onnx").is_file() and (
         path / "tokens.txt"
     ).is_file()
+
+
+def valid_tinyasr_dir(path: Path | None) -> bool:
+    if path is None:
+        return False
+    return all(
+        (path / name).is_file()
+        for name in ("tinyasr.dll", "en-fa.tzf", "silero_vad.onnx")
+    )
 
 
 def _exe_dir() -> Path:
@@ -113,6 +143,9 @@ def core_command(
     token: str,
     model_dir: Path | None,
     core_exe: str | None,
+    tinyasr_dir: Path | None = None,
+    beam: int = 4,
+    langs: str = "fa",
 ) -> list[str]:
     if core_exe:
         base = [core_exe]
@@ -135,6 +168,17 @@ def core_command(
     ]
     if backend == "shenava" and model_dir is not None:
         command.extend(["--model-dir", str(model_dir)])
+    if backend == "tinyasr" and tinyasr_dir is not None:
+        command.extend(
+            [
+                "--tinyasr-dir",
+                str(tinyasr_dir),
+                "--beam",
+                str(beam),
+                "--langs",
+                langs,
+            ]
+        )
     return command
 
 
@@ -209,6 +253,92 @@ def _enable_utf8_console() -> None:
             pass
 
 
+_INSTANCE_MUTEX = None
+
+
+def acquire_single_instance(name: str = "Local\\typi3t-launcher"):
+    """Return a mutex handle, or None when another launcher already runs.
+
+    Windows only; on other platforms this always returns a truthy sentinel.
+    The handle must stay alive for the process lifetime.
+    """
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p,
+            wintypes.BOOL,
+            wintypes.LPCWSTR,
+        ]
+        kernel32.CreateMutexW.restype = wintypes.HANDLE
+        handle = kernel32.CreateMutexW(None, False, name)
+        if not handle:
+            return True
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return None
+        return handle
+    except Exception:  # noqa: BLE001 - never block startup for a guard
+        return True
+
+
+def _resolve_backend(args, data: dict) -> str:
+    if args.backend:
+        return args.backend
+    configured = str(data.get("backend") or "").strip()
+    if configured in ("shenava", "tinyasr", "fake"):
+        return configured
+    return "shenava"
+
+
+def _launcher_invocation() -> tuple[Path | None, str]:
+    """Working directory and command that start this launcher again."""
+    if getattr(sys, "frozen", False):
+        return None, '"%s"' % sys.executable
+    python = Path(sys.executable)
+    pythonw = python.with_name("pythonw.exe")
+    interpreter = pythonw if pythonw.is_file() else python
+    # -m needs the package on sys.path, so the entry point changes directory first.
+    return Path(__file__).resolve().parents[1], '"%s" -m typi3t_client.launcher' % interpreter
+
+
+def autostart_path() -> Path:
+    base = os.environ.get("APPDATA") or str(Path.home())
+    return (
+        Path(base)
+        / "Microsoft"
+        / "Windows"
+        / "Start Menu"
+        / "Programs"
+        / "Startup"
+        / "typi3t.cmd"
+    )
+
+
+def enable_autostart() -> Path:
+    path = autostart_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cwd, command = _launcher_invocation()
+    lines = ["@echo off"]
+    if cwd is not None:
+        lines.append('cd /d "%s"' % cwd)
+    lines.append('start "" %s' % command)
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    return path
+
+
+def disable_autostart() -> Path | None:
+    path = autostart_path()
+    if path.is_file():
+        path.unlink()
+        return path
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     _enable_utf8_console()
     parser = argparse.ArgumentParser(
@@ -218,13 +348,35 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=None, help="path to client.json")
     parser.add_argument("--model-dir", default=None, help="Shenava model directory")
     parser.add_argument(
+        "--tinyasr-dir",
+        default=None,
+        help="tinyasr directory (tinyasr.dll + en-fa.tzf + silero_vad.onnx)",
+    )
+    parser.add_argument(
         "--backend",
-        choices=("shenava", "fake"),
-        default=os.environ.get("TYPI3T_BACKEND", "shenava"),
-        help="ASR backend (fake is for environment tests)",
+        choices=("shenava", "tinyasr", "fake"),
+        default=None,
+        help="ASR backend (default: client.json, then shenava)",
+    )
+    parser.add_argument(
+        "--beam",
+        type=int,
+        default=None,
+        help="tinyasr beam width (default: client.json or 4)",
     )
     parser.add_argument("--core-exe", default=None)
     parser.add_argument("--client-exe", default=None)
+    parser.add_argument(
+        "--allow-multiple",
+        action="store_true",
+        help="skip the single-instance check",
+    )
+    parser.add_argument(
+        "--autostart",
+        choices=("enable", "disable", "status"),
+        default=None,
+        help="start typi3t at Windows sign-in (written to the Startup folder)",
+    )
     parser.add_argument(
         "client_args",
         nargs=argparse.REMAINDER,
@@ -232,14 +384,36 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.autostart is not None:
+        if args.autostart == "enable":
+            print("[typi3t] autostart enabled: %s" % enable_autostart())
+        elif args.autostart == "disable":
+            removed = disable_autostart()
+            print("[typi3t] autostart disabled" if removed else "[typi3t] autostart was not set")
+        else:
+            path = autostart_path()
+            print("[typi3t] autostart %s: %s" % ("on" if path.is_file() else "off", path))
+        return 0
+
+    global _INSTANCE_MUTEX
+    if not args.allow_multiple:
+        _INSTANCE_MUTEX = acquire_single_instance()
+        if _INSTANCE_MUTEX is None:
+            print("[typi3t] already running", file=sys.stderr)
+            return 3
+
     path = Path(args.config) if args.config else config_path()
     data = read_config(path)
     token = ensure_token(data, path)
     host = str(data.get("host") or "127.0.0.1")
     port = int(data.get("port") or 8765)
+    backend = _resolve_backend(args, data)
+    beam = args.beam if args.beam is not None else int(data.get("tinyasr_beam") or 4)
+    langs = str(data.get("tinyasr_langs") or "fa")
 
     model_dir = None
-    if args.backend == "shenava":
+    tinyasr_dir = None
+    if backend == "shenava":
         model_dir = resolve_model_dir(data, args.model_dir, _exe_dir())
         if not valid_model_dir(model_dir):
             print(
@@ -254,12 +428,36 @@ def main(argv: list[str] | None = None) -> int:
         if data.get("model_dir") != str(model_dir):
             data["model_dir"] = str(model_dir)
             write_config(data, path)
+    elif backend == "tinyasr":
+        tinyasr_dir = resolve_tinyasr_dir(data, args.tinyasr_dir, _exe_dir())
+        if not valid_tinyasr_dir(tinyasr_dir):
+            print(
+                "error: tinyasr files not found (tinyasr.dll, en-fa.tzf, silero_vad.onnx).\n"
+                "Run scripts/get-tinyasr.ps1, put them in %s\n"
+                "or pass --tinyasr-dir PATH."
+                % (_exe_dir() / "models" / "tinyasr"),
+                file=sys.stderr,
+            )
+            return 2
+        if data.get("tinyasr_dir") != str(tinyasr_dir):
+            data["tinyasr_dir"] = str(tinyasr_dir)
+            write_config(data, path)
 
     core = None
     if port_open(host, port):
         print("[core] already running on %s:%d" % (host, port), flush=True)
     else:
-        command = core_command(args.backend, host, port, token, model_dir, args.core_exe)
+        command = core_command(
+            backend,
+            host,
+            port,
+            token,
+            model_dir,
+            args.core_exe,
+            tinyasr_dir=tinyasr_dir,
+            beam=beam,
+            langs=langs,
+        )
         print("[core] starting %s" % " ".join(command[:2]), flush=True)
         try:
             core = _spawn(command)

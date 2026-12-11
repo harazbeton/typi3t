@@ -8,7 +8,7 @@
 
 - `audio/` — خواندن WAV، تبدیل به PCM16 mono 16kHz، downmix و resample
 - `text/` — نرمال‌سازی فارسی (ی/ک عربی، اعداد، فاصله، علائم)
-- `asr/` — رابط `Transcriber`، بک‌اند `fake` و آداپتر `shenava`
+- `asr/` — رابط `Transcriber`، بک‌اند `fake`، آداپتر `shenava` و بک‌اند اختیاری `tinyasr` (ctypes)
 - `protocol/` — پیام‌های v1، کدهای خطا و اعتبارسنجی JSON Schema (jsonschema)
 - `session.py` — نشست دیکتهٔ batch و محدودیت صدا
 - `bench.py` — سنجش تأخیر (p50/p95) با ترنسیشن واقعی

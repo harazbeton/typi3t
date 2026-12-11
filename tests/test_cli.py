@@ -54,6 +54,35 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(output.getvalue().strip(), "تست")
 
+    def test_tinyasr_requires_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.wav"
+            write_wav(path, b"\x00\x00" * 160)
+            with self.assertRaises(SystemExit) as ctx:
+                main(["transcribe", str(path), "--backend", "tinyasr"])
+        self.assertIn("tinyasr-dir", str(ctx.exception.code))
+
+    def test_tinyasr_missing_files_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.wav"
+            empty = Path(tmp) / "models"
+            empty.mkdir()
+            write_wav(path, b"\x00\x00" * 160)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = main(
+                    [
+                        "transcribe",
+                        str(path),
+                        "--backend",
+                        "tinyasr",
+                        "--tinyasr-dir",
+                        str(empty),
+                    ]
+                )
+        self.assertEqual(code, 2)
+        self.assertIn("tinyasr files are missing", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

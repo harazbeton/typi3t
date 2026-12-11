@@ -60,6 +60,21 @@ def _cmd_config(args: argparse.Namespace) -> int:
         print("error: %s" % exc, file=sys.stderr)
         return 2
 
+    changed = False
+    if args.backend is not None:
+        config.backend = args.backend
+        changed = True
+    if args.tinyasr_dir is not None:
+        config.tinyasr_dir = str(Path(args.tinyasr_dir))
+        changed = True
+    if changed:
+        try:
+            saved = save_config(config, path)
+        except ConfigError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 2
+        print("config written to %s" % saved)
+
     print("config: %s (%s)" % (path, "present" if path.is_file() else "defaults"))
     print("  host          = %s" % config.host)
     print("  port          = %s" % config.port)
@@ -70,7 +85,10 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  sample_rate   = %s" % config.sample_rate)
     print("  device        = %s" % (config.device if config.device is not None else "<default>"))
     print("  device_key    = %s" % (config.device_key or "<none>"))
+    print("  backend       = %s" % config.backend)
     print("  model_dir     = %s" % (config.model_dir or "<unset>"))
+    print("  tinyasr_dir   = %s" % (config.tinyasr_dir or "<unset>"))
+    print("  tinyasr_beam  = %s (langs %s)" % (config.tinyasr_beam, config.tinyasr_langs))
     print("  inject_method = %s" % config.inject_method)
     print("  max_seconds   = %s" % config.max_seconds)
     print("  streaming     = %s" % ("on" if config.streaming else "off"))
@@ -636,6 +654,17 @@ def _build_parser() -> argparse.ArgumentParser:
 
     config = subparsers.add_parser("config", help="show or create the client config")
     config.add_argument("--init", action="store_true", help="write a default config file")
+    config.add_argument(
+        "--backend",
+        choices=("shenava", "tinyasr", "fake"),
+        default=None,
+        help="select the ASR backend and save it",
+    )
+    config.add_argument(
+        "--tinyasr-dir",
+        default=None,
+        help="path to the tinyasr directory (saved when given)",
+    )
     config.set_defaults(func=_cmd_config)
 
     return parser

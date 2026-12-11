@@ -4,11 +4,16 @@
 #   .\build.ps1 -ModelDir C:\models\shenava
 #   .\build.ps1 -ModelDir C:\models\shenava -Installer
 #
+# tinyasr (GPL-3.0) is optional and never bundled unless -TinyAsrDir is given:
+#
+#   .\build.ps1 -ModelDir ... -TinyAsrDir .\models\tinyasr
+#
 # Requires: pyinstaller in .venv, Inno Setup 6 for -Installer.
 
 [CmdletBinding()]
 param(
     [string]$ModelDir,
+    [string]$TinyAsrDir,
     [string]$Version = "0.1.0",
     [switch]$Installer,
     [switch]$Clean
@@ -59,6 +64,21 @@ if ($ModelDir) {
     }
     $size = [math]::Round(((Get-ChildItem $target | Measure-Object Length -Sum).Sum / 1MB), 1)
     Write-Host "[build] model copied to $target ($size MB)" -ForegroundColor Cyan
+}
+
+if ($TinyAsrDir) {
+    $source = (Resolve-Path $TinyAsrDir).Path
+    foreach ($file in @("tinyasr.dll", "en-fa.tzf", "silero_vad.onnx")) {
+        if (-not (Test-Path (Join-Path $source $file))) {
+            throw "tinyasr directory is missing ${file}: $source"
+        }
+    }
+    $target = Join-Path $AppDir "models\tinyasr"
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    foreach ($file in @("tinyasr.dll", "en-fa.tzf", "silero_vad.onnx")) {
+        Copy-Item (Join-Path $source $file) (Join-Path $target $file) -Force
+    }
+    Write-Host "[build] tinyasr copied to $target (GPL-3.0, see THIRD_PARTY_NOTICES.md)" -ForegroundColor Yellow
 }
 
 $total = [math]::Round(((Get-ChildItem $AppDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)

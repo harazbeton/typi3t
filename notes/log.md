@@ -491,6 +491,59 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] نصب نسخهٔ جدید و تست push-to-talk در Notepad (کاربر)
 - [ ] اگر باز هم ضعیف بود: بررسی Echo/Noise از سمت اتاق، نه کد
 
+---
+
+## ۲۰۲۶-۱۲-۱۱ — افزودن موتور دوم tinyasr (الهام از Seda)
+
+### انگیزه
+
+پس از بررسی پروژهٔ `akitoohashi29-blip/seda` تصمیم شد فقط **قابلیت‌های مفید** آن
+برداشته شود، بدون حذف یا تضعیف موتور/مدل فعلی (Shenava). مدل tinyasr به‌عنوان یک
+**backend اختیاری** اضافه شد تا روی صدای واقعی خودمان ارزیابی شود.
+
+### تغییرها
+
+- `core/voicecore/asr/tinyasr.py` — backend جدید با `ctypes` روی `tinyasr.dll`
+  (بدون بستهٔ پایتون اضافه)؛ شامل پارس رویدادهای `commit/partial/replace` و
+  `TranscriptState`.
+- `core/voicecore/asr/__init__.py` — صادر کردن `TinyAsrTranscriber`.
+- `core/voicecore/cli.py` — `--backend` حالا `fake | shenava | tinyasr`؛
+  پرچم‌های `--tinyasr-dir`، `--beam`، `--langs`، `--threads`. `bench` هم کار می‌کند.
+- `clients/windows/typi3t_client/config.py` — فیلدهای `backend`، `tinyasr_dir`،
+  `tinyasr_beam`، `tinyasr_langs` با اعتبارسنجی.
+- `clients/windows/typi3t_client/cli.py` — `config --backend ... --tinyasr-dir ...`
+  برای ذخیرهٔ انتخاب.
+- `clients/windows/typi3t_client/launcher.py` — انتخاب backend از CLI یا `client.json`،
+  مسیریابی `tinyasr_dir`، انتقال پرچم‌ها به هسته، **single-instance mutex** و
+  `--autostart enable|disable|status` (فایل `.cmd` در Startup).
+- `scripts/get-tinyasr.ps1` — دانلود قابل‌تکرار DLL + مدل + VAD با بررسی اندازه.
+- `clients/windows/packaging/build.ps1` — پارامتر `-TinyAsrDir` (اختیاری؛ پیش‌فرض
+  بسته‌بندی نمی‌شود چون GPL-3.0 است).
+- `tests/test_asr_tinyasr.py` + تست‌های config/launcher — ۲۱۷ تست.
+
+### اندازه‌گیری روی همین لپ‌تاپ (WAV واقعی ۶٫۳۲s)
+
+| موتور | زمان | متن |
+| --- | --- | --- |
+| Shenava (greedy) | ~۰٫۵۶s | این یک آزمایش صدا است. |
+| tinyasr beam=1 | ~۴٫۴s | این یک آزمایش صدا است. |
+| tinyasr beam=4 | ~۳٫۶s | این یک آزمایش صدا است. |
+
+- `langs="fa,en"` روی نمونهٔ فارسی به انگلیسی خراب می‌شد («In yet Osmoisha Sado asked»)،
+  پس پیش‌فرض `fa` شد.
+- نتیجه: دقت برابر، سرعت Shenava حدود ۶–۸ برابر بهتر → **Shenava پیش‌فرض می‌ماند**.
+
+### مجوز
+
+- tinyasr و `en-fa.tzf` هر دو **GPL-3.0** هستند؛ به‌طور پیش‌فرض در نصب‌کننده
+  بسته‌بندی نمی‌شوند. سند `THIRD_PARTY_NOTICES.md` اضافه شد.
+
+### باقی‌مانده
+
+- [ ] تست میدانی tinyasr با هات‌کی واقعی (کاربر)
+- [ ] تصمیم دربارهٔ مجوز خود typi3t (فایل LICENSE ندارد)
+- [ ] ایدهٔ قرص شیشه‌ای (layered window + Pillow) از `ui.py` seda — هنوز پیاده نشده
+
 
 
 

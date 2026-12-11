@@ -30,6 +30,10 @@ class ClientConfig:
     device_key: str | None = None
     prefer_wasapi: bool = True
     model_dir: str | None = None
+    backend: str = "shenava"
+    tinyasr_dir: str | None = None
+    tinyasr_beam: int = 4
+    tinyasr_langs: str = "fa"
     inject_method: str = "sendinput"
     max_seconds: float = 120.0
     show_partial: bool = False
@@ -63,6 +67,14 @@ class ClientConfig:
             raise ConfigError("prefer_wasapi must be a boolean")
         if self.model_dir is not None and not isinstance(self.model_dir, str):
             raise ConfigError("model_dir must be a string or null")
+        if self.backend not in ("shenava", "tinyasr", "fake"):
+            raise ConfigError("backend must be 'shenava', 'tinyasr' or 'fake'")
+        if self.tinyasr_dir is not None and not isinstance(self.tinyasr_dir, str):
+            raise ConfigError("tinyasr_dir must be a string or null")
+        if not isinstance(self.tinyasr_beam, int) or self.tinyasr_beam < 0:
+            raise ConfigError("tinyasr_beam must be a non-negative integer")
+        if not isinstance(self.tinyasr_langs, str):
+            raise ConfigError("tinyasr_langs must be a string")
         if not self.hotkey:
             raise ConfigError("hotkey must not be empty")
         if not 0.0 <= self.stream_threshold <= 1.0:
