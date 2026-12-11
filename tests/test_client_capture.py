@@ -9,6 +9,7 @@ from typi3t_client.capture import (  # noqa: E402
     InputDevice,
     PcmBuffer,
     device_chain,
+    downmix_to_mono,
     find_device,
     peak_level,
 )
@@ -38,6 +39,28 @@ class PeakLevelTests(unittest.TestCase):
             level = peak_level(pcm16(value))
             self.assertGreaterEqual(level, 0.0)
             self.assertLessEqual(level, 1.0)
+
+
+class DownmixTests(unittest.TestCase):
+    def test_mono_is_returned_unchanged(self):
+        payload = pcm16(1, -2, 3)
+        self.assertEqual(downmix_to_mono(payload, 1), payload)
+
+    def test_stereo_is_averaged(self):
+        interleaved = pcm16(100, 200, -100, -200)
+        self.assertEqual(downmix_to_mono(interleaved, 2), pcm16(150, -150))
+
+    def test_identical_channels_are_preserved(self):
+        payload = pcm16(1234, 1234, -1234, -1234)
+        self.assertEqual(downmix_to_mono(payload, 2), pcm16(1234, -1234))
+
+    def test_trailing_partial_frame_is_dropped(self):
+        payload = pcm16(10, 20, 30) + b"\x01"
+        self.assertEqual(downmix_to_mono(payload, 2), pcm16(15))
+
+    def test_four_channels_are_averaged(self):
+        payload = pcm16(10, 20, 30, 40, -10, -20, -30, -40)
+        self.assertEqual(downmix_to_mono(payload, 4), pcm16(25, -25))
 
 
 class PcmBufferTests(unittest.TestCase):

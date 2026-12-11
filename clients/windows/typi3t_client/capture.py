@@ -267,6 +267,46 @@ def default_input_device() -> InputDevice | None:
     return None
 
 
+def downmix_to_mono(indata, channels: int) -> bytes:
+    """Return mono PCM16 bytes from an interleaved input buffer.
+
+    Some Windows drivers (the Conexant SmartAudio in shared mode is one)
+    deliver twice the requested sample rate when a stream is opened as mono.
+    That makes a 1 kHz tone arrive as 500 Hz and speech plays back at half
+    speed, which the recogniser cannot read. Opening the device in its native
+    stereo format and averaging here keeps the rate correct; it is the same
+    thing the browser does.
+    """
+    raw = bytes(memoryview(indata))
+    if channels <= 1:
+        return raw
+
+    frame_bytes = 2 * channels
+    if len(raw) % frame_bytes:
+        raw = raw[: len(raw) - len(raw) % frame_bytes]
+    values = memoryview(raw).cast("h")
+
+    if channels == 2:
+        left = values[0::2]
+        right = values[1::2]
+        out = bytearray(len(left) * 2)
+        mixed = memoryview(out).cast("h")
+        for index in range(len(left)):
+            mixed[index] = (left[index] + right[index]) // 2
+        return bytes(out)
+
+    frames = len(values) // channels
+    out = bytearray(frames * 2)
+    mixed = memoryview(out).cast("h")
+    for frame in range(frames):
+        base = frame * channels
+        total = 0
+        for channel in range(channels):
+            total += values[base + channel]
+        mixed[frame] = total // channels
+    return bytes(out)
+
+
 def peak_level(pcm: bytes) -> float:
     """Return the peak amplitude of PCM16 audio as a 0..1 value."""
     if not pcm:
@@ -316,6 +356,7 @@ class MicRecorder:
         self._stream = None
         self._buffer = PcmBuffer()
         self._frames = 0
+        self._channels = 1
         self._recording = False
         self._overflowed = False
         self._status = ""
@@ -377,25 +418,28 @@ class MicRecorder:
         self._status = ""
         self._level = 0.0
 
-        def callback(indata, frames, _time_info, status) -> None:
-            if status:
-                self._status = str(status)
-            if not self._recording:
-                return
-            if self._frames >= self.max_frames:
-                self._overflowed = True
-                return
-            take = min(int(frames), self.max_frames - self._frames)
-            if take <= 0:
-                self._overflowed = True
-                return
-            data = bytes(memoryview(indata)) if not isinstance(indata, bytes) else indata
-            if take < int(frames):
-                data = data[: take * 2]
-                self._overflowed = True
-            self._buffer.extend(data)
-            self._frames += take
-            self._level = peak_level(data[-2048:])
+        def callback_for(channels: int):
+            def callback(indata, frames, _time_info, status) -> None:
+                if status:
+                    self._status = str(status)
+                if not self._recording:
+                    return
+                if self._frames >= self.max_frames:
+                    self._overflowed = True
+                    return
+                take = min(int(frames), self.max_frames - self._frames)
+                if take <= 0:
+                    self._overflowed = True
+                    return
+                data = downmix_to_mono(indata, channels)
+                if take < int(frames):
+                    data = data[: take * 2]
+                    self._overflowed = True
+                self._buffer.extend(data)
+                self._frames += take
+                self._level = peak_level(data[-2048:])
+
+            return callback
 
         device = self.device
         extra_settings = None
@@ -413,47 +457,52 @@ class MicRecorder:
         # so the retry path and the diagnostics refer to the same microphone.
         self.device = device
 
-        try:
-            self._stream = sd.InputStream(
-                samplerate=self.sample_rate,
-                channels=1,
-                dtype="int16",
-                blocksize=self.block_frames,
-                device=device,
-                extra_settings=extra_settings,
-                callback=callback,
-            )
-            self._recording = True
-            self._stream.start()
-        except Exception as exc:  # noqa: BLE001 - PortAudio errors vary by platform
-            self._recording = False
-            self._stream = None
-            if extra_settings is not None:
-                # WASAPI refused the stream (auto_convert unsupported, device
-                # busy in shared mode...). Fall back to the plain path.
-                try:
-                    self._stream = sd.InputStream(
-                        samplerate=self.sample_rate,
-                        channels=1,
-                        dtype="int16",
-                        blocksize=self.block_frames,
-                        device=self.device,
-                        callback=callback,
-                    )
-                    self._recording = True
-                    self._stream.start()
-                except Exception as retry_exc:  # noqa: BLE001
-                    self._recording = False
-                    self._stream = None
-                    raise CaptureError(
-                        "cannot start the microphone: %s" % retry_exc
-                    ) from retry_exc
-            else:
-                raise CaptureError(
-                    "cannot start the microphone: %s" % exc
-                ) from exc
+        # Prefer the device's native stereo format: on some shared-mode Windows
+        # drivers opening a mono stream yields a doubled sample rate (a 1 kHz
+        # tone arrives as 500 Hz), which makes every transcript useless. Mono is
+        # only the last resort for genuinely single-channel microphones.
+        attempts: list[tuple[object, int]] = []
+        if extra_settings is not None:
+            attempts.extend([(extra_settings, 2), (extra_settings, 1)])
+        attempts.extend([(None, 2), (None, 1)])
 
-        return self
+        last_error: Exception | None = None
+        for settings, channels in attempts:
+            try:
+                stream = sd.InputStream(
+                    samplerate=self.sample_rate,
+                    channels=channels,
+                    dtype="int16",
+                    blocksize=self.block_frames,
+                    device=device,
+                    extra_settings=settings,
+                    callback=callback_for(channels),
+                )
+            except Exception as exc:  # noqa: BLE001 - PortAudio errors vary by platform
+                last_error = exc
+                continue
+            try:
+                stream.start()
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                try:
+                    stream.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                continue
+            self._stream = stream
+            self._channels = channels
+            self._recording = True
+            return self
+
+        self._recording = False
+        self._stream = None
+        raise CaptureError("cannot start the microphone: %s" % last_error)
+
+    @property
+    def channels(self) -> int:
+        """Channel count of the stream that was actually opened."""
+        return self._channels
 
     def _close_stream(self) -> None:
         self._recording = False

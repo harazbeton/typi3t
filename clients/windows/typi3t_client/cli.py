@@ -502,6 +502,26 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
         config = ClientConfig()
 
     try:
+        recorder = MicRecorder(
+            sample_rate=config.sample_rate,
+            device=config.device,
+            max_seconds=3.0,
+            prefer_wasapi=config.prefer_wasapi,
+        )
+        recorder.start()
+        channels = recorder.channels
+        host = recorder.host_api
+        recorder.cancel()
+        report(
+            "capture",
+            channels >= 1,
+            "%s, %d channel(s) (stereo keeps the sample rate correct)"
+            % (host or "unknown host", channels),
+        )
+    except CaptureError as exc:
+        report("capture", False, str(exc))
+
+    try:
         hello = _client(config).handshake_sync()
         report("core", True, str((hello.get("server") or {}).get("version")))
     except CoreError as exc:

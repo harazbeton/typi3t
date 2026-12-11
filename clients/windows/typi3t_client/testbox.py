@@ -22,8 +22,8 @@ from pathlib import Path
 from tkinter import ttk
 
 from .app import DictationApp
-from .capture import MicRecorder, peak_level
-from .config import ClientConfig, config_dir
+from .capture import CaptureError, InputDevice, MicRecorder, list_input_devices, peak_level
+from .config import ClientConfig, ConfigError, config_dir, save_config
 from .controller import DictationController
 from .inject import inject_text
 from .ipc import CoreError, VoiceClient
@@ -102,6 +102,8 @@ class TestBox:
         self._record_started = 0.0
         self._last_seconds = 0.0
         self._listeners: list = []
+        self._devices: list[InputDevice] = []
+        self._device_labels: dict[str, InputDevice | None] = {}
 
         self.root = tk.Tk()
         self.root.title("typi3t — تست دیکته")
@@ -152,6 +154,26 @@ class TestBox:
             foreground="#777777",
             wraplength=640,
         ).pack(fill="x")
+
+        mic_frame = ttk.Frame(frame)
+        mic_frame.pack(fill="x", pady=(6, 0))
+        ttk.Label(mic_frame, text="میکروفن").pack(side="right")
+        self.device_choice = tk.StringVar(value="")
+        self.device_box = ttk.Combobox(
+            mic_frame,
+            textvariable=self.device_choice,
+            state="readonly",
+            width=52,
+        )
+        self.device_box.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        self.device_box.bind("<<ComboboxSelected>>", self._on_device_selected)
+        ttk.Button(mic_frame, text="به‌روزرسانی", command=self._refresh_devices).pack(
+            side="left", padx=(6, 0)
+        )
+        ttk.Button(mic_frame, text="ذخیره", command=self._save_mic).pack(
+            side="left", padx=(6, 0)
+        )
+        self._refresh_devices()
 
         self.preview = tk.StringVar(value="پیش‌نمایش: —")
         ttk.Label(
@@ -215,6 +237,69 @@ class TestBox:
         # The injector runs on the worker thread; keep a plain flag there
         # instead of touching the Tk variable outside the main loop.
         self._real_typing = bool(self.real_typing.get())
+
+    # -- microphone selection ------------------------------------------
+    def _refresh_devices(self) -> None:
+        try:
+            devices = list_input_devices()
+        except CaptureError as exc:
+            self._log("error: %s" % exc)
+            return
+
+        self._devices = devices
+        labels = ["پیش‌فرض سیستم (خودکار)"]
+        mapping: dict[str, InputDevice | None] = {labels[0]: None}
+        for device in devices:
+            label = "[%d] %s (%s)" % (device.index, device.name, device.host_api or "?")
+            labels.append(label)
+            mapping[label] = device
+        self._device_labels = mapping
+        self.device_box["values"] = labels
+
+        current = labels[0]
+        if self.config.device is not None:
+            for label, device in mapping.items():
+                if device is not None and device.index == self.config.device:
+                    current = label
+                    break
+        self.device_choice.set(current)
+        self._update_mic_label()
+
+    def _on_device_selected(self, _event=None) -> None:
+        device = self._device_labels.get(self.device_choice.get())
+        if device is None:
+            self.config.device = None
+            self.config.device_key = None
+            self._log("میکروفن: پیش‌فرض سیستم")
+        else:
+            self.config.device = device.index
+            self.config.device_key = device.key
+            self._log("میکروفن: %s" % device.key)
+        self._update_mic_label()
+
+    def _update_mic_label(self) -> None:
+        if self.config.device is None:
+            self.device_info.set("میکروفن: پیش‌فرض سیستم (خودکار)")
+            return
+        match = next(
+            (device for device in self._devices if device.index == self.config.device),
+            None,
+        )
+        if match is None:
+            self.device_info.set("میکروفن: #%s" % self.config.device)
+            return
+        self.device_info.set(
+            "میکروفن: %s [%s] #%d"
+            % (match.name, match.host_api or "?", match.index)
+        )
+
+    def _save_mic(self) -> None:
+        try:
+            path = save_config(self.config)
+        except ConfigError as exc:
+            self._log("error: %s" % exc)
+            return
+        self._log("تنظیمات ذخیره شد: %s" % path)
 
     # -- recording ------------------------------------------------------
     def _recorder_factory(self, index: int | None = None) -> _TeeRecorder:
