@@ -13,7 +13,7 @@ from .ipc import CoreError, VoiceClient
 from .streaming import (
     SegmenterConfig,
     SpeechSegmenter,
-    normalize_pcm16,
+    agc_pcm16,
     pad_pcm16,
 )
 
@@ -471,7 +471,7 @@ class DictationApp:
             return
 
         payload = pad_pcm16(
-            normalize_pcm16(audio),
+            agc_pcm16(audio, self.config.sample_rate),
             SEGMENT_PADDING_SECONDS,
             self.config.sample_rate,
         )

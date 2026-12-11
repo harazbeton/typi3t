@@ -8,6 +8,7 @@ sys.path.insert(0, str(ROOT / "clients" / "windows"))
 from typi3t_client.streaming import (  # noqa: E402
     SegmenterConfig,
     SpeechSegmenter,
+    agc_pcm16,
     frame_rms,
     normalize_pcm16,
     pad_pcm16,
@@ -178,6 +179,31 @@ class AudioHelpersTests(unittest.TestCase):
     def test_pad_without_seconds_is_a_noop(self):
         self.assertEqual(pad_pcm16(VOICE, 0), VOICE)
         self.assertEqual(pad_pcm16(b"", 0.2, SAMPLE_RATE), b"")
+
+
+class AgcTests(unittest.TestCase):
+    def test_quiet_audio_is_lifted(self):
+        quiet = frame(1200, samples=40)
+        boosted = agc_pcm16(quiet, SAMPLE_RATE)
+        peak = max(abs(v) for v in memoryview(boosted).cast("h"))
+        self.assertGreater(peak, 2400)
+        self.assertLessEqual(peak, 32000)
+
+    def test_loud_audio_is_untouched(self):
+        loud = frame(6000, samples=40)
+        self.assertEqual(agc_pcm16(loud, SAMPLE_RATE), loud)
+
+    def test_silence_is_untouched(self):
+        silence = frame(0, samples=40)
+        self.assertEqual(agc_pcm16(silence, SAMPLE_RATE), silence)
+
+    def test_clip_shorter_than_a_frame_is_untouched(self):
+        tiny = frame(1000, samples=4)
+        self.assertEqual(agc_pcm16(tiny, SAMPLE_RATE), tiny)
+
+    def test_odd_length_payload_is_returned_as_is(self):
+        odd = b"\x01\x02\x03"
+        self.assertEqual(agc_pcm16(odd, SAMPLE_RATE), odd)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ import threading
 import time
 import tkinter as tk
 import wave
+from pathlib import Path
 from tkinter import ttk
 
 from .app import DictationApp
@@ -26,6 +27,7 @@ from .config import ClientConfig, config_dir
 from .controller import DictationController
 from .inject import inject_text
 from .ipc import CoreError, VoiceClient
+from .streaming import frame_rms
 
 
 def _client(config: ClientConfig) -> VoiceClient:
@@ -288,6 +290,38 @@ class TestBox:
 
         self._ui(update)
 
+        # Keep the take for diagnosis: level statistics in the log and the
+        # audio on disk are the only way to tell a microphone problem from a
+        # recognition problem.
+        pcm = self._captured_pcm()
+        if not pcm:
+            return
+        target = self._save_pcm(pcm)
+        if target is not None:
+            peak, floor, speech = self._stats(pcm)
+            self._log(
+                "[rec] saved %.1fs -> %s (peak %.3f, floor %.4f, speech rms %.4f)"
+                % (len(pcm) / (2 * self.config.sample_rate), target, peak, floor, speech)
+            )
+
+    def _stats(self, pcm: bytes) -> tuple[float, float, float]:
+        rate = self.config.sample_rate
+        frame_bytes = max(2, int(rate * 0.02) * 2)
+        levels = [
+            frame_rms(pcm[index : index + frame_bytes])
+            for index in range(0, len(pcm) - frame_bytes + 1, frame_bytes)
+        ]
+        if not levels:
+            return peak_level(pcm), 0.0, 0.0
+        ordered = sorted(levels)
+        floor = ordered[max(0, int(0.1 * (len(ordered) - 1)))]
+        speech = [value for value in levels if value >= max(floor * 1.8, 0.0035)]
+        if speech:
+            speech_rms = (sum(value * value for value in speech) / len(speech)) ** 0.5
+        else:
+            speech_rms = 0.0
+        return peak_level(pcm), floor, speech_rms
+
     def _inject(self, text: str, method: str = "sendinput") -> int:
         if self._real_typing:
             return inject_text(text, method=method)
@@ -314,19 +348,31 @@ class TestBox:
             return b""
         return bytes(self._recorder.captured)
 
+    def _save_pcm(self, pcm: bytes):
+        target: Path = config_dir() / "last-recording.wav"
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(target), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(self.config.sample_rate)
+                handle.writeframes(pcm)
+        except OSError as exc:
+            self._log("error: %s" % exc)
+            return None
+        return target
+
     def _save_wav(self) -> None:
         pcm = self._captured_pcm()
         if not pcm:
             self.log_line.set("هنوز صدایی ضبط نشده است")
             return
-        target = config_dir() / "last-recording.wav"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(target), "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(self.config.sample_rate)
-            handle.writeframes(pcm)
-        self.log_line.set("ذخیره شد: %s (%.1f ثانیه)" % (target, len(pcm) / (2 * self.config.sample_rate)))
+        target = self._save_pcm(pcm)
+        if target is not None:
+            self.log_line.set(
+                "ذخیره شد: %s (%.1f ثانیه)"
+                % (target, len(pcm) / (2 * self.config.sample_rate))
+            )
 
     def _retranscribe(self) -> None:
         pcm = self._captured_pcm()

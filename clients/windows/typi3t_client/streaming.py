@@ -83,6 +83,96 @@ def pad_pcm16(pcm: bytes, seconds: float, sample_rate: int = 16000) -> bytes:
     return silence + pcm + silence
 
 
+def agc_pcm16(
+    pcm: bytes,
+    sample_rate: int = 16000,
+    target_rms: float = 0.09,
+    max_gain: float = 6.0,
+    loud_enough_peak: float = 0.15,
+    gate_gain: float = 0.5,
+) -> bytes:
+    """Automatic gain control for quiet microphones (browser-style AGC).
+
+    Peak normalisation alone amplifies the loudest click, not the speech. Here
+    the gain follows the RMS of the frames that carry speech, so a quiet
+    sentence reaches the same level the recogniser saw during training. Clips
+    that are already loud are returned untouched, and frames far below the
+    estimated noise floor are attenuated to cut room tone between words.
+    """
+    if not pcm or sample_rate <= 0 or target_rms <= 0 or max_gain <= 1.0:
+        return pcm
+
+    view = memoryview(pcm)
+    if view.nbytes % 2:
+        view = view[: view.nbytes - 1]
+    if not view.nbytes:
+        return pcm
+
+    import array
+
+    samples = array.array("h")
+    samples.frombytes(bytes(view))
+    peak = max((abs(value) for value in samples), default=0) / 32768.0
+    if peak <= 0 or peak >= loud_enough_peak:
+        # Already at a healthy level; boosting would only add distortion.
+        return pcm
+
+    frame_samples = max(1, int(sample_rate * 0.02))
+    frame_count = len(samples) // frame_samples
+    if frame_count < 2:
+        return pcm
+
+    levels = []
+    for index in range(frame_count):
+        start = index * frame_samples
+        chunk = samples[start : start + frame_samples]
+        total = 0
+        for value in chunk:
+            total += value * value
+        levels.append((total / len(chunk)) ** 0.5 / 32768.0)
+
+    ordered = sorted(levels)
+    floor = ordered[max(0, int(0.1 * (len(ordered) - 1)))]
+    gate_threshold = max(floor * 1.8, 0.0035)
+    speech = [level for level in levels if level >= gate_threshold]
+    if speech:
+        energy = sum(level * level for level in speech) / len(speech)
+        gated = True
+    else:
+        energy = sum(level * level for level in levels) / len(levels)
+        gated = False
+    speech_rms = energy ** 0.5
+    gain = min(max_gain, target_rms / max(speech_rms, 1e-5))
+    if gain <= 1.05:
+        return pcm
+
+    out = array.array("h", bytes(len(samples) * 2))
+    for index in range(frame_count):
+        start = index * frame_samples
+        if not gated or levels[index] >= gate_threshold:
+            factor = gain
+        else:
+            factor = gain * gate_gain
+        for offset in range(start, start + frame_samples):
+            value = int(samples[offset] * factor)
+            if value > 32767:
+                value = 32767
+            elif value < -32768:
+                value = -32768
+            out[offset] = value
+    tail = len(samples) - frame_count * frame_samples
+    for index in range(len(samples) - tail, len(samples)):
+        value = int(samples[index] * gain)
+        out[index] = 32767 if value > 32767 else (-32768 if value < -32768 else value)
+
+    out_peak = max((abs(value) for value in out), default=0)
+    if out_peak > 32000:
+        limit = 32000.0 / out_peak
+        for index, value in enumerate(out):
+            out[index] = int(value * limit)
+    return out.tobytes()
+
+
 @dataclass(frozen=True)
 class SegmenterConfig:
     sample_rate: int = 16000
