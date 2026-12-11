@@ -91,6 +91,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  tinyasr_beam  = %s (langs %s)" % (config.tinyasr_beam, config.tinyasr_langs))
     print("  inject_method = %s" % config.inject_method)
     print("  overlay_style = %s" % config.overlay_style)
+    print("  replacements  = %d rule(s)" % len(config.replacements))
     print("  max_seconds   = %s" % config.max_seconds)
     print("  streaming     = %s" % ("on" if config.streaming else "off"))
     print(

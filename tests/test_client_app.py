@@ -44,7 +44,7 @@ class FakeClient:
 
 
 class AppTests(unittest.TestCase):
-    def _app(self, recorder=None, client=None, injector=None, log=None):
+    def _app(self, recorder=None, client=None, injector=None, log=None, config=None):
         recorder = recorder or FakeRecorder()
         client = client or FakeClient()
         injected = []
@@ -54,7 +54,7 @@ class AppTests(unittest.TestCase):
             return len(text)
 
         app = DictationApp(
-            ClientConfig(port=9000, streaming=False),
+            config or ClientConfig(port=9000, streaming=False),
             client=client,
             recorder_factory=lambda: recorder,
             injector=injector or default_injector,
@@ -79,6 +79,20 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.stop(), "idle")
         self.assertEqual(client.calls, [])
         self.assertEqual(injected, [])
+
+    def test_replacements_are_applied_before_injection(self):
+        config = ClientConfig(
+            port=9000,
+            streaming=False,
+            replacements={"چت جی پی تی": "ChatGPT"},
+        )
+        app, _recorder, _client, injected = self._app(
+            client=FakeClient(text="من چت جی پی تی را دوست دارم"), config=config
+        )
+        self.assertEqual(app.start(), "recording")
+        self.assertEqual(app.stop(), "done")
+        self.assertEqual(injected, [("من ChatGPT را دوست دارم", "sendinput")])
+        self.assertEqual(app.last_text, "من ChatGPT را دوست دارم")
 
     def test_toggle_matches_start_stop(self):
         app, _recorder, _client, injected = self._app()

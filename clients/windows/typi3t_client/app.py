@@ -10,6 +10,7 @@ from .capture import CaptureError, MicRecorder, device_chain, list_input_devices
 from .config import ClientConfig
 from .inject import InjectionError, inject_text, release_modifiers
 from .ipc import CoreError, VoiceClient
+from .replacements import apply_replacements
 from .streaming import (
     SegmenterConfig,
     SpeechSegmenter,
@@ -257,6 +258,7 @@ class DictationApp:
             return self._finish("core_failed")
 
         text = str(event.get("text") or "").strip()
+        text = apply_replacements(text, self.config.replacements)
         elapsed = time.perf_counter() - started
         if not text:
             self._log("[asr] empty transcript (%.1fs)" % elapsed)
@@ -444,6 +446,7 @@ class DictationApp:
             return True
 
         text = str(event.get("text") or "").strip()
+        text = apply_replacements(text, self.config.replacements)
         if text and not self._stream_cancel.is_set():
             self._emit_partial(text)
         return True
@@ -481,6 +484,7 @@ class DictationApp:
             language=self.config.language,
         )
         text = str(event.get("text") or "").strip()
+        text = apply_replacements(text, self.config.replacements)
         if not text or self._stream_cancel.is_set():
             if final:
                 self._stream_buffer.clear()

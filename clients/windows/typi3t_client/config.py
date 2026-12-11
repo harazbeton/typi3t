@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_DIR_NAME = "typi3t"
@@ -36,6 +36,7 @@ class ClientConfig:
     tinyasr_langs: str = "fa"
     inject_method: str = "sendinput"
     overlay_style: str = "pill"
+    replacements: dict[str, str] = field(default_factory=dict)
     max_seconds: float = 120.0
     show_partial: bool = False
     streaming: bool = True
@@ -56,6 +57,14 @@ class ClientConfig:
             raise ConfigError("inject_method must be 'sendinput' or 'clipboard'")
         if self.overlay_style not in ("pill", "tk"):
             raise ConfigError("overlay_style must be 'pill' or 'tk'")
+        if not isinstance(self.replacements, dict):
+            raise ConfigError("replacements must be an object of phrase pairs")
+        try:
+            from .replacements import clean_replacements
+
+            clean_replacements(self.replacements)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
         if self.hotkey_mode not in ("push-to-talk", "toggle"):
             raise ConfigError("hotkey_mode must be 'push-to-talk' or 'toggle'")
         if not isinstance(self.sample_rate, int) or self.sample_rate < 8000:

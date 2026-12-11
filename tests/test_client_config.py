@@ -83,6 +83,18 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             ClientConfig(overlay_style="glass").validate()
 
+    def test_replacements_default_to_empty(self):
+        self.assertEqual(ClientConfig().replacements, {})
+        ClientConfig().validate()
+
+    def test_rejects_bad_replacements(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(replacements=[["a", "b"]]).validate()
+        with self.assertRaises(ConfigError):
+            ClientConfig(replacements={"a": 1}).validate()
+        with self.assertRaises(ConfigError):
+            ClientConfig(replacements={"": "x"}).validate()
+
     def test_rejects_bad_stream_settings(self):
         with self.assertRaises(ConfigError):
             ClientConfig(stream_threshold=2.0).validate()

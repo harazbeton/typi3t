@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from .capture import CaptureError, default_input_device, list_input_devices, probe_device
 from .config import ClientConfig, ConfigError, config_dir, config_path, load_config, save_config
+from .replacements import clean_replacements
 from . import launcher
 
 BACKENDS = ("shenava", "tinyasr", "fake")
@@ -64,6 +65,11 @@ def config_from_form(base: ClientConfig, form: dict) -> ClientConfig:
     if style not in OVERLAY_STYLES:
         raise ConfigError("unknown overlay_style: %s" % style)
 
+    try:
+        replacements = clean_replacements(form.get("replacements") or {})
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
     updated = replace(
         base,
         backend=backend,
@@ -81,6 +87,7 @@ def config_from_form(base: ClientConfig, form: dict) -> ClientConfig:
         preview=bool(form.get("preview")),
         inject_method=inject,
         overlay_style=style,
+        replacements=replacements,
     )
     updated.validate()
     return updated
@@ -280,6 +287,90 @@ class SettingsWindow:
             wraplength=560,
         ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
+        self._build_rules(tab, 7)
+
+    def _build_rules(self, tab, row: int) -> None:
+        """The replacement dictionary: "heard phrase" -> "text to type"."""
+        box = ttk.LabelFrame(tab, text="دیکشنری جایگزینی (اختیاری)", padding=10)
+        box.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(12, 0))
+        box.columnconfigure(2, weight=1)
+        box.columnconfigure(4, weight=1)
+
+        self._rules = dict(self.config.replacements)
+        self.rules_tree = ttk.Treeview(
+            box, columns=("fixed", "heard"), show="headings", height=4
+        )
+        self.rules_tree.heading("heard", text="عبارت شنیده‌شده", anchor="e")
+        self.rules_tree.heading("fixed", text="متن درست", anchor="e")
+        self.rules_tree.column("heard", width=260, anchor="e")
+        self.rules_tree.column("fixed", width=200, anchor="e")
+        self.rules_tree.grid(row=0, column=0, columnspan=5, sticky="ew")
+        self.rules_tree.bind("<Double-1>", self._edit_rule)
+        self.rules_tree.bind("<Delete>", lambda _event: self._remove_rule())
+
+        self.rule_heard = tk.StringVar()
+        self.rule_fixed = tk.StringVar()
+        # Grid columns run left to right; place the widgets in reverse so the
+        # row reads right to left like the rest of the form.
+        ttk.Button(box, text="افزودن", command=self._add_rule).grid(
+            row=1, column=0, padx=(0, 8), pady=(8, 0)
+        )
+        ttk.Label(box, text="متن درست:").grid(row=1, column=1, sticky="w", pady=(8, 0))
+        ttk.Entry(box, textvariable=self.rule_fixed).grid(
+            row=1, column=2, sticky="ew", padx=(4, 12), pady=(8, 0)
+        )
+        ttk.Label(box, text="شنیده‌شده:").grid(row=1, column=3, sticky="w", pady=(8, 0))
+        ttk.Entry(box, textvariable=self.rule_heard).grid(
+            row=1, column=4, sticky="ew", padx=(4, 0), pady=(8, 0)
+        )
+        ttk.Button(box, text="حذف انتخاب", command=self._remove_rule).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0)
+        )
+        ttk.Label(
+            box,
+            text="فقط کل عبارت جایگزین می‌شود؛ فاصله و نیم‌فاصله یکی گرفته می‌شوند.",
+            foreground="#666",
+            wraplength=380,
+        ).grid(row=2, column=2, columnspan=3, sticky="e", pady=(6, 0))
+        self._refresh_rules()
+
+    def _refresh_rules(self) -> None:
+        for item in self.rules_tree.get_children():
+            self.rules_tree.delete(item)
+        for heard, fixed in self._rules.items():
+            self.rules_tree.insert("", "end", iid=heard, values=(fixed, heard))
+
+    def _add_rule(self) -> None:
+        heard = self.rule_heard.get().strip()
+        fixed = self.rule_fixed.get().strip()
+        if not heard:
+            messagebox.showwarning("دیکشنری", "عبارت شنیده‌شده خالی است.", parent=self.root)
+            return
+        try:
+            clean_replacements({heard: fixed})
+        except ValueError as exc:
+            messagebox.showerror("قاعدهٔ نامعتبر", str(exc), parent=self.root)
+            return
+        self._rules[heard] = fixed
+        self._refresh_rules()
+        self.rule_heard.set("")
+        self.rule_fixed.set("")
+
+    def _remove_rule(self) -> None:
+        for item in self.rules_tree.selection():
+            self._rules.pop(item, None)
+        self._refresh_rules()
+
+    def _edit_rule(self, event) -> None:
+        row = self.rules_tree.identify_row(event.y)
+        if not row:
+            return
+        self.rules_tree.selection_set(row)
+        fixed = self._rules.pop(row, "")
+        self.rule_heard.set(row)
+        self.rule_fixed.set(fixed)
+        self._refresh_rules()
+
     def _build_system_tab(self, notebook: ttk.Notebook) -> None:
         tab = ttk.Frame(notebook, padding=14)
         notebook.add(tab, text="میکروفن و سیستم")
@@ -440,6 +531,7 @@ class SettingsWindow:
         index = self.selected_device_index()
         values["device"] = "" if index is None else str(index)
         values["device_key"] = self.selected_device_key() or ""
+        values["replacements"] = dict(self._rules)
         return values
 
     def save(self) -> None:

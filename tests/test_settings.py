@@ -26,6 +26,7 @@ def form(**overrides):
         "preview": True,
         "inject_method": "sendinput",
         "overlay_style": "pill",
+        "replacements": {},
     }
     values.update(overrides)
     return values
@@ -95,6 +96,16 @@ class ConfigFromFormTests(unittest.TestCase):
     def test_rejects_empty_hotkey(self):
         with self.assertRaises(ConfigError):
             config_from_form(ClientConfig(), form(hotkey="  "))
+
+    def test_maps_replacements(self):
+        rules = {"چت جی پی تی": "ChatGPT", "وی اس کد": "VS Code"}
+        config = config_from_form(ClientConfig(), form(replacements=rules))
+        self.assertEqual(config.replacements, rules)
+
+    def test_rejects_bad_replacements(self):
+        for value in (["a"], "a", {"a": 1}, {"": "x"}):
+            with self.assertRaises(ConfigError):
+                config_from_form(ClientConfig(), form(replacements=value))
 
 
 if __name__ == "__main__":
