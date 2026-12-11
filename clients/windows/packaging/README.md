@@ -88,6 +88,7 @@ cd clients\windows\packaging
 ```powershell
 dist\typi3t\typi3t-core.exe --version
 dist\typi3t\typi3t-client.exe --version
+dist\typi3t\typi3t.exe settings              # پنجرهٔ تنظیمات (بدون نیاز به هسته)
 dist\typi3t\typi3t.exe --backend fake      # پنجره/overlay باز می‌شود؛ با ctrl+alt+shift+q ببند
 ```
 

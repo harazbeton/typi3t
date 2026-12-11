@@ -12,52 +12,26 @@ import queue
 import time
 import tkinter as tk
 
+from .theme import (  # noqa: F401 - re-exported for callers and tests
+    BAR_GAP,
+    BAR_MAX,
+    BAR_WIDTH,
+    BARS,
+    BG,
+    BORDER,
+    FG,
+    MUTED,
+    STATE_COLORS,
+    STATE_LABELS,
+    format_elapsed,
+    state_color,
+    state_label,
+    truncate,
+)
+
 WIDTH = 340
 HEIGHT = 66
 MARGIN = 28
-BG = "#14161a"
-FG = "#f2f4f8"
-MUTED = "#8b93a1"
-BORDER = "#2a2f37"
-
-STATE_COLORS = {
-    "idle": "#5b6472",
-    "recording": "#ff4d4f",
-    "processing": "#2f9bff",
-    "done": "#34c759",
-    "error": "#ff9f43",
-}
-
-STATE_LABELS = {
-    "idle": "آماده",
-    "recording": "در حال ضبط",
-    "processing": "در حال تبدیل به متن",
-    "done": "متن تایپ شد",
-    "error": "خطا",
-}
-
-BARS = 14
-BAR_WIDTH = 4
-BAR_GAP = 3
-BAR_MAX = 24
-
-
-def format_elapsed(seconds: float) -> str:
-    seconds = max(0, int(seconds))
-    return "%d:%02d" % (seconds // 60, seconds % 60)
-
-
-def truncate(text: str, limit: int = 52) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def state_color(state: str) -> str:
-    return STATE_COLORS.get(state, STATE_COLORS["idle"])
-
-
-def state_label(state: str) -> str:
-    return STATE_LABELS.get(state, STATE_LABELS["idle"])
 
 
 def _enable_dpi_awareness() -> None:

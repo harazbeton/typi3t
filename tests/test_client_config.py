@@ -76,6 +76,13 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             ClientConfig(tinyasr_beam=-1).validate()
 
+    def test_overlay_style_defaults_to_pill(self):
+        self.assertEqual(ClientConfig().overlay_style, "pill")
+
+    def test_rejects_unknown_overlay_style(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(overlay_style="glass").validate()
+
     def test_rejects_bad_stream_settings(self):
         with self.assertRaises(ConfigError):
             ClientConfig(stream_threshold=2.0).validate()

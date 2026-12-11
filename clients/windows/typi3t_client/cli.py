@@ -90,6 +90,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  tinyasr_dir   = %s" % (config.tinyasr_dir or "<unset>"))
     print("  tinyasr_beam  = %s (langs %s)" % (config.tinyasr_beam, config.tinyasr_langs))
     print("  inject_method = %s" % config.inject_method)
+    print("  overlay_style = %s" % config.overlay_style)
     print("  max_seconds   = %s" % config.max_seconds)
     print("  streaming     = %s" % ("on" if config.streaming else "off"))
     print(
@@ -303,6 +304,29 @@ def _cmd_testbox(args: argparse.Namespace) -> int:
     return run_testbox(config, mode)
 
 
+def _cmd_settings(args: argparse.Namespace) -> int:
+    if os.name != "nt":
+        print("error: the settings window is only implemented on Windows", file=sys.stderr)
+        return 2
+    from .settings import run_settings
+
+    return run_settings(args.config)
+
+
+def _make_overlay(style: str, level_source):
+    """Create the requested overlay, falling back to Tk when needed."""
+    if style == "pill":
+        try:
+            from .pill import Pill
+
+            return Pill(level_source=level_source), "pill"
+        except Exception as exc:  # noqa: BLE001 - cosmetic, never fatal
+            print("[ui] pill unavailable (%s); using the Tk overlay" % exc, file=sys.stderr)
+    from .overlay import Overlay
+
+    return Overlay(level_source=level_source), "overlay"
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if os.name != "nt":
         print("error: the run command is only implemented on Windows", file=sys.stderr)
@@ -347,6 +371,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     stop_event = threading.Event()
     overlay = None
     tray = None
+    ui_name = "console"
 
     def ui_state(state: str) -> None:
         if overlay is not None:
@@ -376,11 +401,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
     controller = DictationController(app, on_result=on_result, log=print)
 
     if not args.no_overlay:
+        style = args.overlay_style or config.overlay_style
         try:
-            from .overlay import Overlay
-
-            overlay = Overlay(level_source=lambda: controller.level)
+            overlay, ui_name = _make_overlay(style, lambda: controller.level)
         except Exception as exc:  # noqa: BLE001 - overlay is optional
+            ui_name = "console"
             print("[ui] overlay disabled: %s" % exc, file=sys.stderr)
 
     listener = HotkeyListener(config.hotkey, lambda: controller.request_toggle())
@@ -437,7 +462,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             print("[hotkey] quit hotkey disabled: %s" % exc, file=sys.stderr)
             quit_listener = None
 
-    ui_label = "overlay" if overlay is not None else "console"
+    ui_label = ui_name if overlay is not None else "console"
     print(
         "READY hotkey=%s mode=%s stream=%s preview=%s core=%s:%d inject=%s ui=%s quit=%s"
         % (
@@ -466,7 +491,13 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     try:
         if overlay is not None:
-            overlay.run()
+            try:
+                overlay.run()
+            except Exception as exc:  # noqa: BLE001 - the overlay is optional
+                print("[ui] overlay stopped: %s" % exc, file=sys.stderr)
+                ui_label = "console"
+                while not stop_event.wait(0.5):
+                    pass
         else:
             while not stop_event.wait(0.5):
                 pass
@@ -557,6 +588,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     run = subparsers.add_parser("run", help="listen for the hotkey and dictate")
     run.add_argument("--no-overlay", action="store_true", help="do not open the status overlay")
+    run.add_argument(
+        "--overlay-style",
+        choices=("pill", "tk"),
+        default=None,
+        help="pill = glass layered window; tk = simple bar (default: config)",
+    )
     run.add_argument("--no-tray", action="store_true", help="do not add a tray icon")
     run.add_argument(
         "--mode",
@@ -651,6 +688,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     selftest = subparsers.add_parser("selftest", help="check the client environment")
     selftest.set_defaults(func=_cmd_selftest)
+
+    settings = subparsers.add_parser("settings", help="open the settings window")
+    settings.set_defaults(func=_cmd_settings)
 
     config = subparsers.add_parser("config", help="show or create the client config")
     config.add_argument("--init", action="store_true", help="write a default config file")

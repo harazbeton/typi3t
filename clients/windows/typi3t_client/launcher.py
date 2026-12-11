@@ -197,7 +197,7 @@ def client_command(
             base = [sys.executable, "-m", "typi3t_client"]
     rest = list(passthrough)
     subcommand = "run"
-    if rest and rest[0] in ("run", "testbox"):
+    if rest and rest[0] in ("run", "testbox", "settings"):
         subcommand = rest.pop(0)
     return base + ["--config", str(config), subcommand] + rest
 
@@ -394,6 +394,22 @@ def main(argv: list[str] | None = None) -> int:
             path = autostart_path()
             print("[typi3t] autostart %s: %s" % ("on" if path.is_file() else "off", path))
         return 0
+
+    if args.client_args and args.client_args[0] == "settings":
+        # The settings window edits client.json and needs neither the core nor
+        # the single-instance guard (the dictation instance can keep running).
+        command = client_command(
+            Path(args.config) if args.config else config_path(),
+            args.client_args,
+            args.client_exe,
+        )
+        print("[client] opening the settings window", flush=True)
+        try:
+            client = _spawn(command)
+        except OSError as exc:
+            print("error: cannot start the client: %s" % exc, file=sys.stderr)
+            return 1
+        return client.wait()
 
     global _INSTANCE_MUTEX
     if not args.allow_multiple:

@@ -35,6 +35,7 @@ class ClientConfig:
     tinyasr_beam: int = 4
     tinyasr_langs: str = "fa"
     inject_method: str = "sendinput"
+    overlay_style: str = "pill"
     max_seconds: float = 120.0
     show_partial: bool = False
     streaming: bool = True
@@ -53,6 +54,8 @@ class ClientConfig:
             raise ConfigError("port must be between 1 and 65535")
         if self.inject_method not in ("sendinput", "clipboard"):
             raise ConfigError("inject_method must be 'sendinput' or 'clipboard'")
+        if self.overlay_style not in ("pill", "tk"):
+            raise ConfigError("overlay_style must be 'pill' or 'tk'")
         if self.hotkey_mode not in ("push-to-talk", "toggle"):
             raise ConfigError("hotkey_mode must be 'push-to-talk' or 'toggle'")
         if not isinstance(self.sample_rate, int) or self.sample_rate < 8000:

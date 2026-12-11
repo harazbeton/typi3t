@@ -544,6 +544,52 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] تصمیم دربارهٔ مجوز خود typi3t (فایل LICENSE ندارد)
 - [ ] ایدهٔ قرص شیشه‌ای (layered window + Pillow) از `ui.py` seda — هنوز پیاده نشده
 
+---
+
+## ۲۰۲۶-۱۲-۱۲ — قرص شیشه‌ای (pill) و پنجرهٔ تنظیمات
+
+### قرص شیشه‌ای (`pill.py`)
+
+- پنجرهٔ `WS_POPUP + WS_EX_LAYERED | NOACTIVATE | TOOLWINDOW | TOPMOST` با
+  `UpdateLayeredWindow` و آلفای per-pixel؛ خروجی BGRA از پیش‌ضرب‌شده با numpy.
+- **بلور پس‌زمینه:** یک اسنپ‌شات GDI از همان ناحیه (`BitBlt` + `CAPTUREBLT`)،
+  بلور گاوسی و تیره‌سازی با Pillow؛ اگر ضبط صفحه ممکن نبود، گرادیان تیره جای آن.
+- **متن فارسی:** چون Pillow این‌جا `raqm` ندارد، متن با GDI (`DrawTextW` +
+  `Segoe UI` + `DT_RTLREADING`) در یک DIB رندر و به‌صورت ماسک روی تصویر ترکیب
+  می‌شود؛ شکل‌دهی حروف درست است.
+- بدون دزدیدن فوکوس: `WM_MOUSEACTIVATE → MA_NOACTIVATE` و
+  `WM_NCHITTEST → HTTRANSPARENT`.
+- API هم‌شکل با `Overlay` (`show/hide/close/run/state/detail`)؛ تایمر ۵۰ms برای
+  سطح صدا و شمارنده، auto-hide برای done/error.
+- صفرشدن دسته‌های ctypes (HWND/HDC ۶۴بیتی) تنظیم شد؛ خطای truncation رفع شد.
+- `overlay_style` در `client.json` با مقدار پیش‌فرض `pill`؛ گزینهٔ `tk` هنوز هست و
+  اگر Pillow/numpy نبود یا ساخت pill شکست خورد، **خودکار** به Tk برمی‌گردد.
+- `run --overlay-style {pill,tk}` هم اضافه شد.
+
+### پنجرهٔ تنظیمات (`settings.py`)
+
+- `python -m typi3t_client settings` یا `typi3t.exe settings` (بدون نیاز به هسته و
+  بدون قفل single-instance).
+- سه زبانه: **موتور و مدل** (Shenava/tinyasr، مسیرها، beam، langs)،
+  **دیکته و نمایش** (هات‌کی، حالت، زبان، تزریق، pill/tk، streaming، preview)،
+  **میکروفن و سیستم** (لیست دستگاه‌ها، تست ۱ ثانیه‌ای با `probe_device`، WASAPI،
+  اجرای خودکار در Startup).
+- `config_from_form()` تابع خالص و تست‌پذیر است؛ فقط فیلدهای شناخته‌شده را عوض
+  می‌کند و بقیه (token/port/timing) را حفظ می‌کند.
+- لانچر مسیر `settings` را بدون بالا آوردن هسته اجرا می‌کند.
+
+### تست
+
+- رندر همهٔ حالت‌ها بدون پنجره بررسی و به PNG تبدیل شد؛ متن فارسی درست شکل می‌گیرد.
+- اجرای واقعی pill با `show → recording → done → close` بدون خطا تمام شد.
+- باز و بسته کردن پنجرهٔ تنظیمات با ۷ دستگاه میکروفن تست شد.
+- **۲۳۷ تست پاس** (۲ skip).
+
+### باقی‌مانده
+
+- [ ] تست میدانی pill همراه دیکتهٔ واقعی (کاربر)
+- [ ] بیلد دوبارهٔ exe/نصب‌کننده با کد جدید
+
 
 
 

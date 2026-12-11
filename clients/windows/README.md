@@ -21,6 +21,7 @@ pip install -e "clients\windows[ui]"   # [ui] فقط برای tray لازم اس
 ```powershell
 python -m typi3t_client config --init     # ساخت فایل پیش‌فرض
 python -m typi3t_client config            # نمایش مقدارها
+python -m typi3t_client settings          # پنجرهٔ گرافیکی تنظیمات
 ```
 
 ```json
@@ -34,10 +35,16 @@ python -m typi3t_client config            # نمایش مقدارها
   "sample_rate": 16000,
   "device": null,
   "device_key": null,
+  "prefer_wasapi": true,
+  "model_dir": null,
+  "backend": "shenava",
+  "tinyasr_dir": null,
+  "tinyasr_beam": 4,
+  "tinyasr_langs": "fa",
   "inject_method": "sendinput",
+  "overlay_style": "pill",
   "max_seconds": 120.0,
   "show_partial": false,
-  "prefer_wasapi": true,
   "streaming": true,
   "stream_threshold": 0.02,
   "stream_silence_seconds": 1.2,
@@ -177,11 +184,29 @@ python -m typi3t_client run --mode toggle
 
 ### overlay و tray
 
-- overlay یک نوار کوچک و همیشه‌بالا پایین صفحه است: نقطهٔ وضعیت، متن وضعیت، زمان ضبط و ۱۴ ستون سطح صدا.
-- پنجره با `WS_EX_NOACTIVATE` ساخته می‌شود، پس فوکوس فیلد فعال را نمی‌دزدد و در Alt+Tab دیده نمی‌شود.
+- **پیش‌فرض: قرص شیشه‌ای (pill)** — یک پنجرهٔ layered با آلفای per-pixel، گوشه‌های نرم،
+  بلور پس‌زمینه و نوار سطح صدا. با `WS_EX_NOACTIVATE` و `HTTRANSPARENT` ساخته می‌شود،
+  پس فوکوس فیلد فعال را نمی‌دزدد و کلیک‌ها از رویش رد می‌شوند.
+- نوار سادهٔ قبلی با Tk هنوز هست: `run --overlay-style tk` یا `"overlay_style": "tk"`
+  در `client.json`. اگر Pillow/numpy نبود یا pill ساخته نشد، خودکار به Tk برمی‌گردد.
 - tray اختیاری است (نیازمند `pystray` + `Pillow`): کلیک → شروع/توقف، منوی «خروج».
 - خروج بدون tray: هات‌کی `ctrl+alt+shift+q`.
 - غیرفعال‌کردن: `run --no-overlay` / `run --no-tray` / `run --no-quit-hotkey`.
+
+### پنجرهٔ تنظیمات
+
+به‌جای ویرایش دستی JSON:
+
+```powershell
+python -m typi3t_client settings
+# داخل بستهٔ نصب‌شده:
+typi3t.exe settings
+```
+
+سه زبانه دارد: **موتور و مدل** (Shenava/tinyasr، مسیرها، beam و زبان)، **دیکته و نمایش**
+(هات‌کی، حالت، تزریق، pill/tk، streaming، preview)، **میکروفن و سیستم** (انتخاب دستگاه،
+تست ۱ ثانیه‌ای، WASAPI، اجرای خودکار در شروع ویندوز). «ذخیره» مقادیر را در
+`%APPDATA%\typi3t\client.json` می‌نویسد؛ تغییرات در اجرای بعدی اعمال می‌شوند.
 
 ## انتخاب موتور تشخیص (backend)
 

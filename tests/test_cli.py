@@ -83,6 +83,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("tinyasr files are missing", err.getvalue())
 
+    def test_run_accepts_overlay_style(self):
+        sys.path.insert(0, str(ROOT / "clients" / "windows"))
+        from typi3t_client.cli import _build_parser
+
+        parser = _build_parser()
+        args = parser.parse_args(["run", "--overlay-style", "tk"])
+        self.assertEqual(args.overlay_style, "tk")
+        args = parser.parse_args(["run"])
+        self.assertIsNone(args.overlay_style)
+
 
 if __name__ == "__main__":
     unittest.main()
