@@ -83,6 +83,7 @@ TRANSPARENT = 1
 DT_SINGLELINE = 0x00000020
 DT_NOPREFIX = 0x00000800
 DT_RTLREADING = 0x00020000
+DT_END_ELLIPSIS = 0x00008000
 FW_NORMAL = 400
 FW_BOLD = 700
 ANTIALIASED_QUALITY = 4
@@ -302,10 +303,12 @@ def _backdrop_image(backdrop, width: int, height: int, scale: float):
         image = backdrop.convert("RGB")
         if image.size != (width, height):
             image = image.resize((width, height))
-        image = image.filter(ImageFilter.GaussianBlur(radius=max(1, int(12 * scale))))
-        # Darken and cool the blur so text stays readable over any window.
+        image = image.filter(ImageFilter.GaussianBlur(radius=max(1, int(18 * scale))))
+        # Darken and cool the blur so text stays readable over any window; a
+        # stronger scrim also hides the text of the window behind the pill.
+        image = Image.blend(image, Image.new("RGB", image.size, (0, 0, 0)), 0.35)
         tint = Image.new("RGB", (width, height), hex_rgb(BG))
-        image = Image.blend(image, tint, 0.62)
+        image = Image.blend(image, tint, 0.72)
         return image
 
     gradient = Image.new("RGB", (width, height), hex_rgb(BG))
@@ -422,7 +425,7 @@ def _text_mask(
                 right,
                 int(round((y + 20) * scale)),
             )
-            flags = DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING
+            flags = DT_SINGLELINE | DT_NOPREFIX | DT_RTLREADING | DT_END_ELLIPSIS
             user32.DrawTextW(mem, text, -1, ctypes.byref(rect), flags)
             gdi32.SelectObject(mem, previous)
 
