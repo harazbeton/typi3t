@@ -18,16 +18,21 @@ from tkinter import filedialog, messagebox, ttk
 from .capture import CaptureError, default_input_device, list_input_devices, probe_device
 from .config import ClientConfig, ConfigError, config_dir, config_path, load_config, save_config
 from .replacements import clean_replacements
+from .systemaudio import probe_loopback
 from . import launcher
 
 BACKENDS = ("shenava", "tinyasr", "fake")
 MODES = ("push-to-talk", "toggle")
 INJECT_METHODS = ("sendinput", "clipboard")
 OVERLAY_STYLES = ("pill", "tk")
+SOURCES = ("microphone", "system")
+SOURCE_LABELS = {"microphone": "میکروفن", "system": "صدای سیستم (کلاس/جلسهٔ آنلاین)"}
+PROFILES = ("normal", "classroom")
+PROFILE_LABELS = {"normal": "عادی", "classroom": "کلاس درس / میکروفن دور"}
 
 
 def _text(value) -> str:
-    return str(value).strip()
+    return "" if value is None else str(value).strip()
 
 
 def _optional_path(value) -> str | None:
@@ -70,6 +75,13 @@ def config_from_form(base: ClientConfig, form: dict) -> ClientConfig:
     except ValueError as exc:
         raise ConfigError(str(exc)) from exc
 
+    source = _text(form.get("capture_source")) or "microphone"
+    if source not in SOURCES:
+        raise ConfigError("unknown capture_source: %s" % source)
+    profile = _text(form.get("profile")) or "normal"
+    if profile not in PROFILES:
+        raise ConfigError("unknown profile: %s" % profile)
+
     updated = replace(
         base,
         backend=backend,
@@ -83,6 +95,8 @@ def config_from_form(base: ClientConfig, form: dict) -> ClientConfig:
         device=device,
         device_key=_optional_path(form.get("device_key")),
         prefer_wasapi=bool(form.get("prefer_wasapi")),
+        capture_source=source,
+        profile=profile,
         streaming=bool(form.get("streaming")),
         preview=bool(form.get("preview")),
         inject_method=inject,
@@ -376,47 +390,99 @@ class SettingsWindow:
         notebook.add(tab, text="میکروفن و سیستم")
         config = self.config
 
+        self.source_combo = ttk.Combobox(
+            tab,
+            values=[SOURCE_LABELS[value] for value in SOURCES],
+            state="readonly",
+        )
+        self.source_combo.current(SOURCES.index(config.capture_source))
+        self.source_combo.bind("<<ComboboxSelected>>", lambda _event: self._sync_source())
+        self._row(tab, 0, "منبع صدا", self.source_combo)
+
         device_row = ttk.Frame(tab)
         device_row.columnconfigure(0, weight=1)
         self.device_combo = ttk.Combobox(device_row, state="readonly")
         self.device_combo.grid(row=0, column=0, sticky="ew")
-        ttk.Button(device_row, text="تازه‌سازی", command=self.refresh_devices).grid(
-            row=0, column=1, padx=(6, 0)
+        self.refresh_button = ttk.Button(
+            device_row, text="تازه‌سازی", command=self.refresh_devices
         )
-        ttk.Button(device_row, text="تست ۱ ثانیه", command=self.test_microphone).grid(
-            row=0, column=2, padx=(6, 0)
+        self.refresh_button.grid(row=0, column=1, padx=(6, 0))
+        self.test_button = ttk.Button(
+            device_row, text="تست ۱ ثانیه", command=self.test_microphone
         )
-        self._row(tab, 0, "میکروفن", device_row)
+        self.test_button.grid(row=0, column=2, padx=(6, 0))
+        self._row(tab, 1, "میکروفن", device_row)
 
         self.mic_status = tk.StringVar(value="")
         ttk.Label(tab, textvariable=self.mic_status, foreground="#666").grid(
-            row=1, column=0, columnspan=3, sticky="w"
+            row=2, column=0, columnspan=3, sticky="w"
         )
 
         ttk.Checkbutton(
             tab,
             text="ترجیح WASAPI برای ورودی صدا",
             variable=self._bool("prefer_wasapi", config.prefer_wasapi),
-        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        self.profile_combo = ttk.Combobox(
+            tab,
+            values=[PROFILE_LABELS[value] for value in PROFILES],
+            state="readonly",
+        )
+        self.profile_combo.current(PROFILES.index(config.profile))
+        self._row(tab, 4, "پروفایل محیط", self.profile_combo)
 
         self.autostart = tk.BooleanVar(value=launcher.autostart_path().is_file())
         ttk.Checkbutton(
             tab, text="اجرای خودکار در شروع ویندوز", variable=self.autostart
-        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         info = ttk.Frame(tab)
-        info.grid(row=4, column=0, columnspan=3, sticky="w", pady=(16, 0))
+        info.grid(row=6, column=0, columnspan=3, sticky="w", pady=(16, 0))
         ttk.Label(info, text="فایل تنظیمات:").pack(side="left")
         ttk.Label(info, text=str(self.path), foreground="#666").pack(side="left", padx=(6, 0))
         ttk.Button(info, text="بازکردن پوشه", command=self.open_folder).pack(side="left", padx=(12, 0))
 
         ttk.Label(
             tab,
+            text=(
+                "منبع «صدای سیستم» صدای بلندگوها را ضبط می‌کند (برای کلاس/جلسهٔ آنلاین). "
+                "پروفایل «کلاس درس» حسگر گفتار را حساس‌تر و مکث را بلندتر می‌کند."
+            ),
+            foreground="#666",
+            wraplength=560,
+        ).grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        ttk.Label(
+            tab,
             text="تغییرات پس از ذخیره، در اجرای بعدی typi3t اعمال می‌شوند.",
             foreground="#666",
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(16, 0))
+        ).grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         self.refresh_devices()
+        self._sync_source()
+
+    def selected_source(self) -> str:
+        position = self.source_combo.current()
+        if 0 <= position < len(SOURCES):
+            return SOURCES[position]
+        return "microphone"
+
+    def selected_profile(self) -> str:
+        position = self.profile_combo.current()
+        if 0 <= position < len(PROFILES):
+            return PROFILES[position]
+        return "normal"
+
+    def _sync_source(self) -> None:
+        system = self.selected_source() == "system"
+        state = "disabled" if system else "readonly"
+        self.device_combo.configure(state=state)
+        self.refresh_button.configure(state="disabled" if system else "normal")
+        if system:
+            self.mic_status.set("صدای بلندگوها ضبط می‌شود؛ برای تست یک صدا پخش کن.")
+        elif self.mic_status.get().startswith("صدای بلندگوها"):
+            self.mic_status.set("")
 
     # -- actions ---------------------------------------------------------
 
@@ -491,6 +557,23 @@ class SettingsWindow:
         self.device_combo.current(selected)
 
     def test_microphone(self) -> None:
+        if self.selected_source() == "system":
+            self.mic_status.set("در حال تست صدای سیستم… (۱ ثانیه صدا پخش کن)")
+
+            def system_worker() -> None:
+                try:
+                    level = probe_loopback(seconds=1.0)
+                    text = "اوج صدای سیستم: %.3f — %s" % (
+                        level,
+                        "خوب" if level >= 0.05 else "ساکت بود (چیزی پخش نشده یا خروجی قطع است)",
+                    )
+                except CaptureError as exc:
+                    text = "خطا: %s" % exc
+                self.root.after(0, lambda: self.mic_status.set(text))
+
+            threading.Thread(target=system_worker, daemon=True).start()
+            return
+
         index = self.selected_device_index()
         if index is None:
             device = default_input_device() if self._devices else None
@@ -532,6 +615,8 @@ class SettingsWindow:
         values["device"] = "" if index is None else str(index)
         values["device_key"] = self.selected_device_key() or ""
         values["replacements"] = dict(self._rules)
+        values["capture_source"] = self.selected_source()
+        values["profile"] = self.selected_profile()
         return values
 
     def save(self) -> None:

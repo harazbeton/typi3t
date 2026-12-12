@@ -12,8 +12,21 @@
 - `protocol/` — پیام‌های v1، کدهای خطا و اعتبارسنجی JSON Schema (jsonschema)
 - `session.py` — نشست دیکتهٔ batch و محدودیت صدا
 - `bench.py` — سنجش تأخیر (p50/p95) با ترنسیشن واقعی
+- `diarize.py` — تفکیک گوینده (pyannote segmentation + CAM++ voice-print) با sherpa-onnx
+- `lecture.py` — برش تورن‌ها، شماره‌گذاری گوینده، انتخاب گوینده با نمونهٔ صدا و قالب خروجی
 - `server/ipc.py` — پل WebSocket محلی با توکن و بررسی Origin
 - `cli.py` — `transcribe`، `serve` و `bench`
+
+`transcribe --diarize` کلاس‌های درس و جلسات را برچسب می‌زند:
+
+```text
+[00:35–01:02] گوینده 1: ...
+[01:04–01:20] گوینده 2: ...
+```
+
+با `--speaker most` فقط گویندهٔ اصلی (استاد) و با `--speaker-ref teacher.wav`
+فقط صدای مشابه نمونهٔ داده‌شده رونویسی می‌شود. مدل‌ها با
+`scripts/get-diarization-models.ps1` دانلود می‌شوند.
 
 ## ماژول‌های برنامه‌ریزی‌شده
 

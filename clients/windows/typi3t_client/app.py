@@ -7,6 +7,8 @@ import threading
 import time
 
 from .capture import CaptureError, MicRecorder, device_chain, list_input_devices
+from .profiles import tunings_for
+from .systemaudio import SystemAudioRecorder
 from .config import ClientConfig
 from .inject import InjectionError, inject_text, release_modifiers
 from .ipc import CoreError, VoiceClient
@@ -81,7 +83,13 @@ class DictationApp:
         self._stream_error_code = ""
         self._preview_error = ""
 
-    def _default_recorder(self, index: int | None = None) -> MicRecorder:
+    def _default_recorder(self, index: int | None = None):
+        if self.config.capture_source == "system":
+            return SystemAudioRecorder(
+                sample_rate=self.config.sample_rate,
+                device=self.config.system_device,
+                max_seconds=self.config.max_seconds,
+            )
         return MicRecorder(
             sample_rate=self.config.sample_rate,
             device=index,
@@ -95,14 +103,15 @@ class DictationApp:
         return self._recorder_factory()
 
     def _default_segmenter(self) -> SpeechSegmenter:
+        tunings = tunings_for(self.config)
         return SpeechSegmenter(
             SegmenterConfig(
                 sample_rate=self.config.sample_rate,
-                threshold=self.config.stream_threshold,
-                silence_seconds=self.config.stream_silence_seconds,
+                threshold=tunings.threshold,
+                silence_seconds=tunings.silence_seconds,
                 # Only filter blips here; the app decides when enough audio
                 # has accumulated to be worth a transcription.
-                min_seconds=min(SEGMENTER_MIN_SECONDS, self.config.stream_min_seconds),
+                min_seconds=min(SEGMENTER_MIN_SECONDS, tunings.min_seconds),
                 max_seconds=self.config.stream_max_seconds,
             )
         )
@@ -113,6 +122,9 @@ class DictationApp:
 
     def _open_recorder(self) -> tuple[MicRecorder | None, str]:
         """Open the pinned microphone, falling back to siblings/default."""
+        if self.config.capture_source == "system":
+            return self._open_system_recorder()
+
         try:
             devices = list_input_devices()
         except CaptureError as exc:
@@ -146,6 +158,20 @@ class DictationApp:
             return recorder, ""
 
         return None, last_error
+
+    def _open_system_recorder(self):
+        """Open the speaker loopback; there is no device chain to walk."""
+        try:
+            recorder = self._new_recorder(None)
+            recorder.start()
+        except CaptureError as exc:
+            self._log("[system] %s" % exc)
+            return None, str(exc)
+        except Exception as exc:  # noqa: BLE001 - keep the hotkey loop alive
+            self._log("[system] %s" % exc)
+            return None, str(exc)
+        self._log("[system] recording %s" % (recorder.device_name or "the speakers"))
+        return recorder, ""
 
     @property
     def recording(self) -> bool:
@@ -429,7 +455,7 @@ class DictationApp:
         preview_pcm = getattr(segmenter, "preview_pcm", None)
         if preview_pcm is None:
             return False
-        pcm = preview_pcm(self.config.preview_window_seconds)
+        pcm = preview_pcm(tunings_for(self.config).preview_window_seconds)
         if not pcm:
             return False
 
@@ -462,7 +488,8 @@ class DictationApp:
         if not audio:
             return
         started = time.perf_counter()
-        min_bytes = int(self.config.sample_rate * 2 * self.config.stream_min_seconds)
+        tunings = tunings_for(self.config)
+        min_bytes = int(self.config.sample_rate * 2 * tunings.min_seconds)
         if not final and len(audio) < min_bytes:
             # The CTC model returns empty or garbled text for short clips;
             # keep collecting until more speech has arrived (or the key is
@@ -474,7 +501,13 @@ class DictationApp:
             return
 
         payload = pad_pcm16(
-            agc_pcm16(audio, self.config.sample_rate),
+            agc_pcm16(
+                audio,
+                self.config.sample_rate,
+                target_rms=tunings.agc_target_rms,
+                max_gain=tunings.agc_max_gain,
+                loud_enough_peak=tunings.agc_loud_peak,
+            ),
             SEGMENT_PADDING_SECONDS,
             self.config.sample_rate,
         )

@@ -617,6 +617,78 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
   تب «دیکته و نمایش» پنجرهٔ تنظیمات (افزودن/حذف/دابل‌کلیک، چیدمان راست‌به‌چپ).
 - تست: ۲۱ تست جدید (apply/validation/app/config/settings)؛ **۲۵۸ تست پاس** (۲ skip).
 
+---
+
+## ۲۰۲۶-۱۲-۱۲ — آماده‌سازی برای کلاس درس: صدای سیستم و تفکیک گوینده
+
+### سناریوها
+
+- **کلاس/جلسهٔ آنلاین**: صدای استاد از خروجی سیستم می‌آید؛ ضبط loopback نیاز به میکروفن
+  و تحمل نویز اتاق ندارد.
+- **کلاس حضوری/پرنویز**: یک میکروفن دور، چند گوینده و همهمه؛ تنظیمات VAD/AGC باید
+  محافظه‌کارتر باشد و برای متن نهایی باید گویندهٔ اصلی جدا شود.
+
+### صدای سیستم (`systemaudio.py`)
+
+- `SystemAudioRecorder` با همان رابط `MicRecorder` (`start/pending/discard/stop/halt/cancel/level`)
+  روی بستهٔ `soundcard` (WASAPI loopback) — بدون تغییر مسیر پردازش app.
+- تبدیل float32 استریو → PCM16 mono با `numpy`؛ بلوک ۲۰ms؛ سقف `max_seconds`؛ خطای دستگاه
+  بلافاصله در `start()` بالا می‌آید (نه ضبط سکوت).
+- انتخاب خروجی: `system_device` (بخشی از نام) یا بلندگوی پیش‌فرض؛ `probe_loopback` برای
+  دکمهٔ تست.
+- `capture_source` در config و `ClientConfig`؛ `app._open_recorder` برای منبع سیستمی زنجیرهٔ
+  دستگاه میکروفن را طی نمی‌کند.
+- وابستگی‌ها: `soundcard` و `numpy` فقط روی ویندوز (`sys_platform == 'win32'`)؛ PyInstaller
+  با `collect_all("soundcard")`.
+- UI: کمبوی «منبع صدا» در تب «میکروفن و سیستم»؛ انتخاب «صدای سیستم»، لیست میکروفن را
+  غیرفعال و تست را روی loopback انجام می‌دهد.
+
+### پروفایل محیط (`profiles.py`)
+
+- `profile: normal|classroom`؛ `tunings_for(config)` اعداد مؤثر را می‌دهد.
+- `classroom`: آستانهٔ VAD ≤۰٫۰۱۲، مکث ≥۱٫۸s، حداقل قطعه ≥۲s، پنجرهٔ پیش‌نمایش ≥۶s،
+  AGC هدف ۰٫۱۲ و گین تا ۱۲×.
+- مقادیر دستی سخت‌گیرانه‌تر همیشه برنده‌اند (min/max، نه override کور).
+- `app.py` همهٔ این اعداد را از `tunings_for` می‌گیرد (segmenter، گیت طول، preview، AGC).
+
+### تفکیک گوینده (`core/voicecore/diarize.py` + `lecture.py`)
+
+- sherpa-onnx `OfflineSpeakerDiarization` (pyannote segmentation-3.0 + CAM++ 16k) و
+  `SpeakerEmbeddingExtractor` برای voice-print.
+- `merge_turns`: چسباندن نوبت‌های هم‌گوینده با فاصلهٔ <۰٫۸s، حذف «آها»ی کوتاه بین دو
+  نوبت یک گوینده، و ادغام دوبارهٔ نتیجه.
+- `transcribe --diarize [--speaker N|most] [--speaker-ref sample.wav] [--json|--plain]`
+  با برچسب `[mm:ss–mm:ss] گوینده N:`.
+- `--speaker-ref`: voice-print از نمونه + شباهت کسینوسی با طولانی‌ترین نوبت هر گوینده.
+- مدل‌ها با `scripts/get-diarization-models.ps1` (~۳۳MB؛ HF برای segmentation چون
+  bsdtar ویندوز bzip2 ندارد)؛ `build.ps1` در صورت وجود، خودکار در `dist` و نصب‌کننده می‌گذارد.
+- `launcher.py`: `typi3t transcribe ...` و `typi3t bench ...` مستقیم به هسته پاس می‌شوند
+  (بدون single-instance guard و بدون بالا آوردن سرور).
+
+### تأیید
+
+- **۲۹۶ تست پاس** (۲ skip؛ ۳۸ تست جدید: profiles، systemaudio، diarize/lecture، config،
+  settings، app).
+- دیاریزیشن واقعی روی `last-recording.wav`: یک گوینده، یک نوبت، `[00:00–00:04] گوینده 1`
+  با Shenava («این یک آزمایش صدا است») و fake؛ `--speaker-ref` شباهت ۰٫۹۷ داد.
+- `float_frames_to_pcm16` روی استریو/مونو/کلیپینگ و recorder با soundcard تقلبی تست شد؛
+  ضبط واقعی loopback (پخش ۴۸k/۱۶k) قبلاً دستی تأیید شده بود.
+- پنجرهٔ تنظیمات: کمبوهای منبع/پروفایل، غیرفعال‌شدن دستگاه در حالت سیستم، ذخیرهٔ مقادیر.
+
+### محدودیت‌ها
+
+- loopback صدای همهٔ برنامه‌ها را می‌گیرد (اعلان/موسیقی هم)؛ در جلسهٔ رسمی اعلان‌ها خاموش.
+- دیاریزیشن صدا را جدا نمی‌کند؛ اگر دو نفر هم‌زمان حرف بزنند، یک قطعه می‌مانند.
+- `soundcard` روی برخی درایورها/خروجی‌های غیرفعال خطا می‌دهد؛ `system_device` یا خروجی
+  پیش‌فرض را عوض کن.
+- برای کلاس حضوری، میکروفن یقه‌ای بی‌سیم مؤثرتر از هر تنظیم نرم‌افزاری است.
+
+### باقی‌مانده
+
+- [ ] تست میدانی loopback با یک جلسهٔ واقعی (کاربر)
+- [ ] تست `--speaker-ref` روی ضبط واقعی با دو گوینده
+- [ ] بیلد/نصب‌کنندهٔ تازه با مدل‌های دیاریزیشن (پس از تست)
+
 
 
 

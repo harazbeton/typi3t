@@ -29,6 +29,9 @@ class ClientConfig:
     device: int | None = None
     device_key: str | None = None
     prefer_wasapi: bool = True
+    capture_source: str = "microphone"
+    system_device: str | None = None
+    profile: str = "normal"
     model_dir: str | None = None
     backend: str = "shenava"
     tinyasr_dir: str | None = None
@@ -77,6 +80,12 @@ class ClientConfig:
             raise ConfigError("device_key must be a string or null")
         if not isinstance(self.prefer_wasapi, bool):
             raise ConfigError("prefer_wasapi must be a boolean")
+        if self.capture_source not in ("microphone", "system"):
+            raise ConfigError("capture_source must be 'microphone' or 'system'")
+        if self.system_device is not None and not isinstance(self.system_device, str):
+            raise ConfigError("system_device must be a string or null")
+        if self.profile not in ("normal", "classroom"):
+            raise ConfigError("profile must be 'normal' or 'classroom'")
         if self.model_dir is not None and not isinstance(self.model_dir, str):
             raise ConfigError("model_dir must be a string or null")
         if self.backend not in ("shenava", "tinyasr", "fake"):

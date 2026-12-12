@@ -164,6 +164,35 @@ class CommandTests(unittest.TestCase):
         )
         self.assertNotIn("--model-dir", command)
 
+    def test_core_subcommand_forwards_transcribe(self):
+        command = launcher.core_subcommand(
+            "transcribe",
+            ["lecture.wav", "--diarize"],
+            "shenava",
+            Path("C:/models/shenava"),
+            "C:/app/typi3t-core.exe",
+        )
+        self.assertEqual(command[:2], ["C:/app/typi3t-core.exe", "transcribe"])
+        self.assertIn("lecture.wav", command)
+        self.assertIn("--diarize", command)
+        self.assertIn("--model-dir", command)
+        self.assertNotIn("serve", command)
+
+    def test_core_subcommand_tinyasr_flags(self):
+        command = launcher.core_subcommand(
+            "bench",
+            ["a.wav"],
+            "tinyasr",
+            None,
+            "C:/core.exe",
+            tinyasr_dir=Path("C:/models/tinyasr"),
+            beam=2,
+            langs="fa,en",
+        )
+        self.assertIn("--tinyasr-dir", command)
+        self.assertIn("2", command)
+        self.assertIn("fa,en", command)
+
     def test_client_command_passes_args(self):
         command = launcher.client_command(
             Path("C:/cfg.json"), ["run", "--mode", "toggle"], "C:/client.exe"

@@ -22,6 +22,8 @@ def form(**overrides):
         "device": "",
         "device_key": "",
         "prefer_wasapi": True,
+        "capture_source": "microphone",
+        "profile": "normal",
         "streaming": True,
         "preview": True,
         "inject_method": "sendinput",
@@ -46,6 +48,8 @@ class ConfigFromFormTests(unittest.TestCase):
                 device="3",
                 device_key="key",
                 prefer_wasapi=False,
+                capture_source="system",
+                profile="classroom",
                 preview=False,
                 inject_method="clipboard",
                 overlay_style="tk",
@@ -60,6 +64,8 @@ class ConfigFromFormTests(unittest.TestCase):
         self.assertEqual(config.device, 3)
         self.assertEqual(config.device_key, "key")
         self.assertFalse(config.prefer_wasapi)
+        self.assertEqual(config.capture_source, "system")
+        self.assertEqual(config.profile, "classroom")
         self.assertFalse(config.preview)
         self.assertEqual(config.inject_method, "clipboard")
         self.assertEqual(config.overlay_style, "tk")
@@ -89,9 +95,18 @@ class ConfigFromFormTests(unittest.TestCase):
             ("hotkey_mode", "shout"),
             ("inject_method", "telepathy"),
             ("overlay_style", "blur"),
+            ("capture_source", "television"),
+            ("profile", "stadium"),
         ):
             with self.assertRaises(ConfigError):
                 config_from_form(ClientConfig(), form(**{key: value}))
+
+    def test_empty_source_and_profile_fall_back(self):
+        config = config_from_form(
+            ClientConfig(), form(capture_source=" ", profile="")
+        )
+        self.assertEqual(config.capture_source, "microphone")
+        self.assertEqual(config.profile, "normal")
 
     def test_rejects_empty_hotkey(self):
         with self.assertRaises(ConfigError):

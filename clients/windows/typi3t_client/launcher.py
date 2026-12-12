@@ -136,6 +136,15 @@ def _exe_dir() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def _core_base(core_exe: str | None) -> list[str]:
+    if core_exe:
+        return [core_exe]
+    sibling = _exe_dir() / "typi3t-core.exe"
+    if sibling.is_file():
+        return [str(sibling)]
+    return [sys.executable, "-m", "voicecore"]
+
+
 def core_command(
     backend: str,
     host: str,
@@ -147,15 +156,7 @@ def core_command(
     beam: int = 4,
     langs: str = "fa",
 ) -> list[str]:
-    if core_exe:
-        base = [core_exe]
-    else:
-        sibling = _exe_dir() / "typi3t-core.exe"
-        if sibling.is_file():
-            base = [str(sibling)]
-        else:
-            base = [sys.executable, "-m", "voicecore"]
-    command = base + [
+    command = _core_base(core_exe) + [
         "serve",
         "--host",
         host,
@@ -166,6 +167,34 @@ def core_command(
         "--backend",
         backend,
     ]
+    if backend == "shenava" and model_dir is not None:
+        command.extend(["--model-dir", str(model_dir)])
+    if backend == "tinyasr" and tinyasr_dir is not None:
+        command.extend(
+            [
+                "--tinyasr-dir",
+                str(tinyasr_dir),
+                "--beam",
+                str(beam),
+                "--langs",
+                langs,
+            ]
+        )
+    return command
+
+
+def core_subcommand(
+    subcommand: str,
+    extra: list[str],
+    backend: str,
+    model_dir: Path | None,
+    core_exe: str | None,
+    tinyasr_dir: Path | None = None,
+    beam: int = 4,
+    langs: str = "fa",
+) -> list[str]:
+    """Build a one-shot core command (transcribe, bench) with the model flags."""
+    command = _core_base(core_exe) + [subcommand] + list(extra) + ["--backend", backend]
     if backend == "shenava" and model_dir is not None:
         command.extend(["--model-dir", str(model_dir)])
     if backend == "tinyasr" and tinyasr_dir is not None:
@@ -411,13 +440,6 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return client.wait()
 
-    global _INSTANCE_MUTEX
-    if not args.allow_multiple:
-        _INSTANCE_MUTEX = acquire_single_instance()
-        if _INSTANCE_MUTEX is None:
-            print("[typi3t] already running", file=sys.stderr)
-            return 3
-
     path = Path(args.config) if args.config else config_path()
     data = read_config(path)
     token = ensure_token(data, path)
@@ -458,6 +480,34 @@ def main(argv: list[str] | None = None) -> int:
         if data.get("tinyasr_dir") != str(tinyasr_dir):
             data["tinyasr_dir"] = str(tinyasr_dir)
             write_config(data, path)
+
+    one_shot = args.client_args[0] if args.client_args else ""
+    if one_shot in ("transcribe", "bench"):
+        # A file-level job: run the core in the foreground, no server, no
+        # single-instance guard (a dictation session may already be running).
+        command = core_subcommand(
+            one_shot,
+            args.client_args[1:],
+            backend,
+            model_dir,
+            args.core_exe,
+            tinyasr_dir=tinyasr_dir,
+            beam=beam,
+            langs=langs,
+        )
+        print("[core] %s" % " ".join(command[:3]), flush=True)
+        try:
+            return subprocess.call(command)
+        except OSError as exc:
+            print("error: cannot start the core: %s" % exc, file=sys.stderr)
+            return 1
+
+    global _INSTANCE_MUTEX
+    if not args.allow_multiple:
+        _INSTANCE_MUTEX = acquire_single_instance()
+        if _INSTANCE_MUTEX is None:
+            print("[typi3t] already running", file=sys.stderr)
+            return 3
 
     core = None
     if port_open(host, port):

@@ -94,6 +94,20 @@ class AppTests(unittest.TestCase):
         self.assertEqual(injected, [("من ChatGPT را دوست دارم", "sendinput")])
         self.assertEqual(app.last_text, "من ChatGPT را دوست دارم")
 
+    def test_system_source_uses_the_loopback_recorder(self):
+        from typi3t_client.systemaudio import SystemAudioRecorder
+
+        app = DictationApp(
+            ClientConfig(port=9000, capture_source="system", system_device="Speakers"),
+            client=FakeClient(),
+            recorder_factory=lambda: FakeRecorder(),
+            injector=lambda text, method="sendinput": len(text),
+            log=lambda _message: None,
+        )
+        recorder = app._default_recorder()
+        self.assertIsInstance(recorder, SystemAudioRecorder)
+        self.assertEqual(recorder.device, "Speakers")
+
     def test_toggle_matches_start_stop(self):
         app, _recorder, _client, injected = self._app()
         self.assertEqual(app.toggle(), "recording")

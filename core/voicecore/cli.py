@@ -7,6 +7,7 @@ import asyncio
 import json
 import secrets
 import sys
+from pathlib import Path
 
 from . import __version__
 from .asr import (
@@ -16,7 +17,7 @@ from .asr import (
     ShenavaTranscriber,
     TinyAsrTranscriber,
 )
-from .audio import WavError, load_wav
+from .audio import AudioClip, WavError, load_wav
 from .protocol import dumps, final
 from .text import normalize_persian, post_process
 
@@ -96,6 +97,37 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print a protocol final event instead of plain text",
     )
+    transcribe.add_argument(
+        "--diarize",
+        action="store_true",
+        help="label the timeline by speaker (classroom/meeting recordings)",
+    )
+    transcribe.add_argument(
+        "--diarization-dir",
+        default=None,
+        help="directory with segmentation.onnx + embedding.onnx",
+    )
+    transcribe.add_argument(
+        "--speakers",
+        type=int,
+        default=-1,
+        help="expected number of speakers when diarizing (-1 = detect)",
+    )
+    transcribe.add_argument(
+        "--speaker",
+        default=None,
+        help="keep one voice: its printed number, or 'most' for the main speaker",
+    )
+    transcribe.add_argument(
+        "--speaker-ref",
+        default=None,
+        help="WAV sample of the voice to keep (picks the matching speaker)",
+    )
+    transcribe.add_argument(
+        "--plain",
+        action="store_true",
+        help="diarized output without time stamps and speaker labels",
+    )
 
     serve = subparsers.add_parser(
         "serve",
@@ -146,6 +178,8 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
     clip = load_wav(args.wav)
     transcriber = _make_transcriber(args)
     try:
+        if args.diarize or args.speaker or args.speaker_ref:
+            return _transcribe_diarized(args, clip, transcriber)
         text = normalize_persian(transcriber.transcribe(clip))
         if not args.no_fa_post:
             text = post_process(text)
@@ -156,6 +190,128 @@ def _cmd_transcribe(args: argparse.Namespace) -> int:
         print(dumps(final("cli", segment=0, text=text, duration_ms=clip.duration_ms)))
     else:
         print(text)
+    return 0
+
+
+def default_diarization_dir() -> Path:
+    """Where the shipped app keeps the diarization models."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "models" / "diarization"
+    return Path.cwd() / "models" / "diarization"
+
+
+def _transcribe_diarized(args: argparse.Namespace, clip, transcriber) -> int:
+    """Split by speaker, optionally keep one voice, transcribe each turn."""
+    from .diarize import Diarizer, DiarizeError, SpeakerEmbedder, main_speaker, merge_turns
+    from .lecture import (
+        LectureLine,
+        best_match,
+        format_lines,
+        speaker_embeddings,
+        speaker_order,
+        slice_pcm,
+    )
+
+    directory = args.diarization_dir or default_diarization_dir()
+    from .diarize import model_paths
+
+    try:
+        model_paths(directory)
+    except DiarizeError as exc:
+        print(
+            "error: %s\nRun scripts/get-diarization-models.ps1, or pass --diarization-dir PATH."
+            % exc,
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        diarizer = Diarizer(
+            directory,
+            num_speakers=args.speakers if args.speakers and args.speakers > 0 else -1,
+        )
+        turns = merge_turns(diarizer.run(clip.pcm))
+    except DiarizeError as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+
+    order = speaker_order(turns)
+    if not turns:
+        print("error: no speech found to diarize", file=sys.stderr)
+        return 1
+
+    keep: int | None = None
+    if args.speaker:
+        value = str(args.speaker).strip().lower()
+        if value in ("most", "main"):
+            keep = main_speaker(turns)
+        else:
+            try:
+                position = int(value)
+            except ValueError:
+                print("error: --speaker must be a number or 'most'", file=sys.stderr)
+                return 2
+            if not 1 <= position <= len(order):
+                print("error: --speaker must be between 1 and %d" % len(order), file=sys.stderr)
+                return 2
+            keep = order[position - 1]
+    elif args.speaker_ref:
+        try:
+            reference = load_wav(args.speaker_ref)
+            embedder = SpeakerEmbedder(directory)
+            candidates = speaker_embeddings(turns, clip.pcm, embedder.embedding)
+            keep, score = best_match(embedder.embedding(reference.pcm), candidates)
+        except DiarizeError as exc:
+            print("error: %s" % exc, file=sys.stderr)
+            return 1
+        print(
+            "[voice] matched speaker %s (similarity %.2f)"
+            % (order.index(keep) + 1 if keep in order else "?", score),
+            file=sys.stderr,
+        )
+        if keep is None:
+            print("error: no voice print matched the reference", file=sys.stderr)
+            return 1
+
+    lines: list[LectureLine] = []
+    for turn in turns:
+        if keep is not None and turn.speaker != keep:
+            continue
+        audio = slice_pcm(clip.pcm, turn.start, turn.end, clip.sample_rate)
+        if not audio:
+            continue
+        text = normalize_persian(
+            transcriber.transcribe(AudioClip(pcm=audio, sample_rate=clip.sample_rate))
+        )
+        if not args.no_fa_post:
+            text = post_process(text)
+        if text.strip():
+            lines.append(LectureLine(turn.speaker, turn.start, turn.end, text.strip()))
+
+    print(
+        "[diarize] %d speaker(s), %d turn(s), kept %d"
+        % (len(order), len(turns), len(lines)),
+        file=sys.stderr,
+    )
+
+    if args.json:
+        payload = [
+            {
+                "speaker": order.index(line.speaker) + 1 if line.speaker in order else 0,
+                "start": round(line.start, 2),
+                "end": round(line.end, 2),
+                "text": line.text,
+            }
+            for line in lines
+        ]
+        print(json.dumps(payload, ensure_ascii=False))
+        return 0
+
+    if args.plain:
+        print("\n".join(line.text for line in lines))
+        return 0
+
+    print(format_lines(lines, order))
     return 0
 
 

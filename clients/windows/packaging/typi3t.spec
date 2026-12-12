@@ -13,6 +13,11 @@ PROTOCOL = ROOT / "protocol" / "v1"
 
 sherpa_datas, sherpa_binaries, sherpa_hidden = collect_all("sherpa_onnx")
 
+try:
+    soundcard_datas, soundcard_binaries, soundcard_hidden = collect_all("soundcard")
+except Exception:  # noqa: BLE001 - system audio is optional on build machines
+    soundcard_datas, soundcard_binaries, soundcard_hidden = [], [], []
+
 core_analysis = Analysis(
     [str(HERE / "entry_core.py")],
     pathex=[str(CORE)],
@@ -28,9 +33,9 @@ core_analysis = Analysis(
 client_analysis = Analysis(
     [str(HERE / "entry_client.py")],
     pathex=[str(CLIENT)],
-    binaries=[],
-    datas=[],
-    hiddenimports=["pystray._win32"],
+    binaries=soundcard_binaries,
+    datas=soundcard_datas,
+    hiddenimports=["pystray._win32", "soundcard"] + soundcard_hidden,
     hookspath=[],
     runtime_hooks=[],
     excludes=["tkinter.test", "test"],

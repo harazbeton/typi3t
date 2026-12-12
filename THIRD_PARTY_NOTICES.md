@@ -12,6 +12,7 @@ typi3t خودش هنوز فایل `LICENSE` ندارد. تصمیم مجوز پر
 | **websockets** | IPC هسته↔کلاینت | BSD-3-Clause | <https://github.com/python-websockets/websockets> |
 | **jsonschema** | اعتبارسنجی پیام‌ها | MIT | <https://github.com/python-jsonschema/jsonschema> |
 | **sounddevice / PortAudio** | ضبط صدا | MIT / MIT | <https://github.com/spatialaudio/python-sounddevice> |
+| **soundcard** | ضبط loopback خروجی (صدای سیستم) | BSD-3-Clause | <https://github.com/bastibe/SoundCard> |
 | **numpy** | پردازش نمونه‌ها | BSD-3-Clause | <https://numpy.org> |
 | **Pillow** (اختیاری، tray) | آیکون tray | MIT-CMU | <https://python-pillow.org> |
 | **pystray** (اختیاری، tray) | tray | LGPL-3.0 | <https://github.com/moses-palmer/pystray> |
@@ -31,6 +32,20 @@ typi3t خودش هنوز فایل `LICENSE` ندارد. تصمیم مجوز پر
 - اگر روزی tinyasr به‌صورت پیش‌فرض یا همراه بسته توزیع شود، توزیع typi3t باید شرایط
   GPL-3.0 (از جمله انتشار سورس) را رعایت کند. برای بیلد همراه آن:
   `build.ps1 -TinyAsrDir .\models\tinyasr`.
+
+## diarization (اختیاری — با بیلد همراه می‌شود اگر موجود باشد)
+
+| جزء | نقش | مجوز |
+| --- | --- | --- |
+| **pyannote segmentation-3.0** (`segmentation.onnx`) | تقسیم صدا به نوبت گوینده | MIT (pyannote) |
+| **3D-Speaker CAM++** (`embedding.onnx`) | voice-print گوینده | Apache-2.0 (3D-Speaker) |
+
+- منبع: <https://github.com/k2-fsa/sherpa-onnx/releases> و
+  <https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0>
+- دانلود: `scripts/get-diarization-models.ps1` (~۳۳MB)
+- فقط برای `typi3t transcribe --diarize` لازم است. اگر هنگام بیلد در
+  `models\diarization` باشد، خودکار داخل نصب‌کننده می‌رود
+  (`build.ps1 -DiarizationDir ...`).
 
 ## سیاست
 

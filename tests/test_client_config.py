@@ -103,6 +103,21 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             ClientConfig(stream_min_seconds=5, stream_max_seconds=1).validate()
 
+    def test_source_and_profile_defaults(self):
+        config = ClientConfig()
+        config.validate()
+        self.assertEqual(config.capture_source, "microphone")
+        self.assertEqual(config.profile, "normal")
+        self.assertIsNone(config.system_device)
+
+    def test_rejects_bad_source_and_profile(self):
+        with self.assertRaises(ConfigError):
+            ClientConfig(capture_source="screen").validate()
+        with self.assertRaises(ConfigError):
+            ClientConfig(profile="stadium").validate()
+        with self.assertRaises(ConfigError):
+            ClientConfig(system_device=3).validate()
+
     def test_rejects_invalid_json(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "client.json"

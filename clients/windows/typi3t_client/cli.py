@@ -25,6 +25,7 @@ from .controller import DictationController
 from .hotkey import HotkeyError, HotkeyListener, KeyboardHookListener
 from .inject import InjectionError, inject_text
 from .ipc import CoreError, VoiceClient
+from .systemaudio import SystemAudioRecorder
 
 
 def _enable_utf8_console() -> None:
@@ -85,6 +86,13 @@ def _cmd_config(args: argparse.Namespace) -> int:
     print("  sample_rate   = %s" % config.sample_rate)
     print("  device        = %s" % (config.device if config.device is not None else "<default>"))
     print("  device_key    = %s" % (config.device_key or "<none>"))
+    source_detail = (
+        (config.system_device or "default speaker")
+        if config.capture_source == "system"
+        else "microphone"
+    )
+    print("  source        = %s (%s)" % (config.capture_source, source_detail))
+    print("  profile       = %s" % config.profile)
     print("  backend       = %s" % config.backend)
     print("  model_dir     = %s" % (config.model_dir or "<unset>"))
     print("  tinyasr_dir   = %s" % (config.tinyasr_dir or "<unset>"))
@@ -205,13 +213,21 @@ def _cmd_once(args: argparse.Namespace) -> int:
         return 2
 
     seconds = max(0.5, float(args.seconds))
-    recorder = MicRecorder(
-        sample_rate=config.sample_rate,
-        device=config.device if args.device is None else args.device,
-        max_seconds=max(seconds + 5.0, config.max_seconds),
-    )
+    if config.capture_source == "system":
+        recorder = SystemAudioRecorder(
+            sample_rate=config.sample_rate,
+            device=config.system_device,
+            max_seconds=max(seconds + 5.0, config.max_seconds),
+        )
+    else:
+        recorder = MicRecorder(
+            sample_rate=config.sample_rate,
+            device=config.device if args.device is None else args.device,
+            max_seconds=max(seconds + 5.0, config.max_seconds),
+        )
 
-    print("recording %.1fs from the default microphone..." % seconds)
+    source = "the speakers" if config.capture_source == "system" else "the default microphone"
+    print("recording %.1fs from %s..." % (seconds, source))
     try:
         recorder.start()
     except CaptureError as exc:
@@ -350,6 +366,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
         config.device_key = args.device_key
     if getattr(args, "wasapi", None) is not None:
         config.prefer_wasapi = bool(args.wasapi)
+    if config.capture_source == "system" and not config.streaming:
+        print(
+            "[source] system audio is typed while it plays; streaming enabled for this run",
+            flush=True,
+        )
+        config.streaming = True
 
     client = _client(config)
     try:

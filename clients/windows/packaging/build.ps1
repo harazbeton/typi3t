@@ -8,12 +8,19 @@
 #
 #   .\build.ps1 -ModelDir ... -TinyAsrDir .\models\tinyasr
 #
+# The speaker-diarization models are optional; when .\models\diarization exists
+# they are bundled so `typi3t transcribe --diarize` works out of the box:
+#
+#   .\scripts\get-diarization-models.ps1
+#   .\build.ps1 -DiarizationDir .\models\diarization
+#
 # Requires: pyinstaller in .venv, Inno Setup 6 for -Installer.
 
 [CmdletBinding()]
 param(
     [string]$ModelDir,
     [string]$TinyAsrDir,
+    [string]$DiarizationDir = "",
     [string]$Version = "0.1.0",
     [switch]$Installer,
     [switch]$Clean
@@ -79,6 +86,33 @@ if ($TinyAsrDir) {
         Copy-Item (Join-Path $source $file) (Join-Path $target $file) -Force
     }
     Write-Host "[build] tinyasr copied to $target (GPL-3.0, see THIRD_PARTY_NOTICES.md)" -ForegroundColor Yellow
+}
+
+if (-not $DiarizationDir) {
+    $candidate = Join-Path $Root "models\diarization"
+    if ((Test-Path (Join-Path $candidate "segmentation.onnx")) -and
+        (Test-Path (Join-Path $candidate "embedding.onnx"))) {
+        $DiarizationDir = $candidate
+    }
+}
+
+if ($DiarizationDir) {
+    $source = (Resolve-Path $DiarizationDir).Path
+    foreach ($file in @("segmentation.onnx", "embedding.onnx")) {
+        if (-not (Test-Path (Join-Path $source $file))) {
+            throw "diarization directory is missing ${file}: $source"
+        }
+    }
+    $target = Join-Path $AppDir "models\diarization"
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    foreach ($file in @("segmentation.onnx", "embedding.onnx")) {
+        Copy-Item (Join-Path $source $file) (Join-Path $target $file) -Force
+    }
+    $size = [math]::Round(((Get-ChildItem $target | Measure-Object Length -Sum).Sum / 1MB), 1)
+    Write-Host "[build] diarization models copied to $target ($size MB)" -ForegroundColor Cyan
+}
+else {
+    Write-Host "[build] diarization models not bundled (run scripts\get-diarization-models.ps1)" -ForegroundColor DarkGray
 }
 
 $total = [math]::Round(((Get-ChildItem $AppDir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), 1)

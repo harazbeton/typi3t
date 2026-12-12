@@ -93,6 +93,48 @@ class CliTests(unittest.TestCase):
         args = parser.parse_args(["run"])
         self.assertIsNone(args.overlay_style)
 
+    def test_diarize_without_models_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.wav"
+            write_wav(path, b"\x00\x00" * 16000)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = main(
+                    [
+                        "transcribe",
+                        str(path),
+                        "--backend",
+                        "fake",
+                        "--diarize",
+                        "--diarization-dir",
+                        tmp,
+                    ]
+                )
+        self.assertEqual(code, 2)
+        self.assertIn("diarization model missing", err.getvalue())
+
+    def test_broken_models_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.wav"
+            write_wav(path, b"\x00\x00" * 16000)
+            for name in ("segmentation.onnx", "embedding.onnx"):
+                (Path(tmp) / name).write_bytes(b"")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = main(
+                    [
+                        "transcribe",
+                        str(path),
+                        "--backend",
+                        "fake",
+                        "--diarize",
+                        "--diarization-dir",
+                        tmp,
+                    ]
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("diarization", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
