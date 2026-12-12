@@ -557,6 +557,19 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
 
     if os.name == "nt":
         try:
+            from .systemaudio import list_loopback_devices
+
+            loopbacks = list_loopback_devices()
+            report(
+                "system audio",
+                bool(loopbacks),
+                "%d loopback output(s)" % len(loopbacks),
+            )
+        except CaptureError as exc:
+            report("system audio", False, str(exc))
+
+    if os.name == "nt":
+        try:
             from . import inject as inject_module
 
             inject_module._libs()

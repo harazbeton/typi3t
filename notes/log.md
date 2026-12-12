@@ -665,10 +665,19 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - `launcher.py`: `typi3t transcribe ...` و `typi3t bench ...` مستقیم به هسته پاس می‌شوند
   (بدون single-instance guard و بدون بالا آوردن سرور).
 
+### اصلاح لانچر
+
+- `client_command` فقط `run`/`testbox`/`settings` را می‌شناخت؛ بقیهٔ زیردستورها
+  (`once`، `devices`، `probe`، `inject`، `selftest`، `config`) به‌عنوان آرگومان `run`
+  رد می‌شدند و خطای «unrecognized arguments» می‌دادند. حالا فهرست کامل است.
+- `settings`، `config`، `devices`، `probe` و `inject` بدون بالا آوردن هسته/مدل و بدون
+  single-instance اجرا می‌شوند؛ `selftest` مثل `run` هسته را بالا می‌آورد چون به آن ping می‌زند.
+- `selftest` حالا «system audio» را هم گزارش می‌کند (تعداد خروجی‌های loopback).
+
 ### تأیید
 
-- **۲۹۶ تست پاس** (۲ skip؛ ۳۸ تست جدید: profiles، systemaudio، diarize/lecture، config،
-  settings، app).
+- **۳۰۳ تست پاس** (۲ skip؛ ۴۵ تست جدید: profiles، systemaudio، diarize/lecture، config،
+  settings، app، cli، launcher).
 - دیاریزیشن واقعی روی `last-recording.wav`: یک گوینده، یک نوبت، `[00:00–00:04] گوینده 1`
   با Shenava («این یک آزمایش صدا است») و fake؛ `--speaker-ref` شباهت ۰٫۹۷ داد.
 - `float_frames_to_pcm16` روی استریو/مونو/کلیپینگ و recorder با soundcard تقلبی تست شد؛
@@ -687,7 +696,10 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 
 - [ ] تست میدانی loopback با یک جلسهٔ واقعی (کاربر)
 - [ ] تست `--speaker-ref` روی ضبط واقعی با دو گوینده
-- [ ] بیلد/نصب‌کنندهٔ تازه با مدل‌های دیاریزیشن (پس از تست)
+- [x] بیلد/نصب‌کنندهٔ تازه با مدل‌های دیاریزیشن: `dist\typi3t` = ۵۷۸MB،
+  `dist\installer\typi3t-setup-0.1.0.exe` = ۴۵۶٫۸MB
+- [x] تست exe فریز‌شده: `selftest` همه PASS (شامل `system audio` = ۱ loopback)،
+  `transcribe --diarize` → `[00:00–00:04] گوینده 1: ...`، `--speaker-ref` شباهت ۰٫۹۷
 
 
 

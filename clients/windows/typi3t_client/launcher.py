@@ -211,6 +211,26 @@ def core_subcommand(
     return command
 
 
+# Every subcommand the client understands. Anything else after the launcher
+# flags is treated as a `run` argument, so `typi3t --mode toggle` keeps working.
+CLIENT_SUBCOMMANDS = (
+    "run",
+    "testbox",
+    "once",
+    "devices",
+    "probe",
+    "inject",
+    "selftest",
+    "settings",
+    "config",
+)
+
+# These inspect or edit local state only: no core, no model, no single-instance
+# guard (a dictation session may already be running). selftest is not here: it
+# pings the core, so the launcher starts one for it like a normal run.
+CLIENT_STANDALONE = ("settings", "config", "devices", "probe", "inject")
+
+
 def client_command(
     config: Path,
     passthrough: list[str],
@@ -226,7 +246,7 @@ def client_command(
             base = [sys.executable, "-m", "typi3t_client"]
     rest = list(passthrough)
     subcommand = "run"
-    if rest and rest[0] in ("run", "testbox", "settings"):
+    if rest and rest[0] in CLIENT_SUBCOMMANDS:
         subcommand = rest.pop(0)
     return base + ["--config", str(config), subcommand] + rest
 
@@ -424,15 +444,15 @@ def main(argv: list[str] | None = None) -> int:
             print("[typi3t] autostart %s: %s" % ("on" if path.is_file() else "off", path))
         return 0
 
-    if args.client_args and args.client_args[0] == "settings":
-        # The settings window edits client.json and needs neither the core nor
-        # the single-instance guard (the dictation instance can keep running).
+    if args.client_args and args.client_args[0] in CLIENT_STANDALONE:
+        # Local-only client commands: no core, no model, no single-instance
+        # guard (the settings window and diagnostics can run beside dictation).
         command = client_command(
             Path(args.config) if args.config else config_path(),
             args.client_args,
             args.client_exe,
         )
-        print("[client] opening the settings window", flush=True)
+        print("[client] %s" % args.client_args[0], flush=True)
         try:
             client = _spawn(command)
         except OSError as exc:

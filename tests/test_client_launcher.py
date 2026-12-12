@@ -215,6 +215,28 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(command[:4], ["C:/client.exe", "--config", "C:\\cfg.json", "testbox"])
 
+    def test_client_command_accepts_every_subcommand(self):
+        for name in launcher.CLIENT_SUBCOMMANDS:
+            command = launcher.client_command(
+                Path("C:/cfg.json"), [name], "C:/client.exe"
+            )
+            self.assertEqual(command[3], name)
+
+    def test_unknown_first_argument_stays_a_run_argument(self):
+        command = launcher.client_command(
+            Path("C:/cfg.json"), ["--mode", "toggle"], "C:/client.exe"
+        )
+        self.assertEqual(command[3], "run")
+        self.assertEqual(command[4:], ["--mode", "toggle"])
+
+    def test_standalone_commands_need_no_core(self):
+        self.assertIn("settings", launcher.CLIENT_STANDALONE)
+        self.assertIn("devices", launcher.CLIENT_STANDALONE)
+        self.assertNotIn("run", launcher.CLIENT_STANDALONE)
+        self.assertNotIn("once", launcher.CLIENT_STANDALONE)
+        # selftest pings the core, so it is not a standalone command.
+        self.assertNotIn("selftest", launcher.CLIENT_STANDALONE)
+
 
 class InstanceTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("win"), "windows only")
