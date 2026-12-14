@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -34,6 +35,11 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TTS_ENGINES = ("sapi", "piper", "ava")
 MAX_FALLBACKS = 5
 KEY_PROVIDERS = ("openai", "gemini")
+# Statuses that usually clear up on their own (overloaded model, brief quota
+# spike). Anything else is a configuration problem and is not retried.
+TRANSIENT_CODES = frozenset({429, 500, 502, 503, 504})
+RETRY_DELAYS = (0.7, 1.8)
+MAX_RETRY_DELAY = 8.0
 
 LANGUAGES: dict[str, str] = {
     "auto": "تشخیص خودکار",
@@ -471,17 +477,44 @@ def _http_message(exc: urllib.error.HTTPError, action: str) -> str:
             % (" " + detail if detail else "")
         )
     if code == 429:
-        return "provider محدودیت نرخ داد (HTTP 429)؛ کمی بعد دوباره تلاش کن."
+        return (
+            "provider محدودیت نرخ داد (HTTP 429)؛ چند لحظه صبر کن و دوباره "
+            "تلاش کن یا مدل سبک‌تری انتخاب کن.%s"
+            % (" " + detail if detail else "")
+        )
     if code >= 500:
-        return "provider خطا داد (HTTP %d).%s" % (
+        hint = ""
+        if code in (502, 503, 504):
+            hint = (
+                " سرویس موقتاً شلوغ یا در دسترس نیست؛ چند لحظه بعد دوباره "
+                "تلاش کن یا مدل سبک‌تری (مثل gemini-3.1-flash-lite) انتخاب کن."
+            )
+        return "provider خطا داد (HTTP %d).%s%s" % (
             code,
             " " + detail if detail else "",
+            hint,
         )
     return "%s ناموفق بود (HTTP %d).%s" % (
         action,
         code,
         " " + detail if detail else "",
     )
+
+
+def _retry_delay(exc: urllib.error.HTTPError, attempt: int) -> float:
+    """Seconds to wait before retrying a transient error."""
+    header = ""
+    try:
+        header = str(exc.headers.get("Retry-After") or "").strip()
+    except Exception:  # noqa: BLE001 - the header is advisory
+        header = ""
+    if header:
+        try:
+            return max(0.0, min(float(header), MAX_RETRY_DELAY))
+        except ValueError:
+            pass
+    index = min(attempt, len(RETRY_DELAYS) - 1)
+    return RETRY_DELAYS[index]
 
 
 def _request(
@@ -491,6 +524,7 @@ def _request(
     api_key: str = "",
     timeout: float = 60.0,
     action: str,
+    attempts: int = len(RETRY_DELAYS) + 1,
 ) -> dict:
     data = None
     headers = {"Accept": "application/json"}
@@ -499,24 +533,38 @@ def _request(
         headers["Content-Type"] = "application/json; charset=utf-8"
     if api_key:
         headers["Authorization"] = "Bearer " + api_key
-    request = urllib.request.Request(url, data=data, headers=headers)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            raw = response.read(4 * 1024 * 1024)
-    except urllib.error.HTTPError as exc:
-        raise TranslateError(_http_message(exc, action)) from exc
-    except urllib.error.URLError as exc:
-        reason = getattr(exc, "reason", exc)
-        raise TranslateError(
-            "اتصال به سرور ترجمه برقرار نشد: %s. آدرس پایه و اجرای سرور را "
-            "بررسی کن." % reason
-        ) from exc
-    except TimeoutError as exc:
-        raise TranslateError(
-            "پاسخی از سرور ترجمه نرسید (timeout). اگر مدل سنگین است، "
-            "زمان انتظار (timeout) را در تنظیمات بیشتر کن یا مدل سریع‌تری "
-            "انتخاب کن."
-        ) from exc
+    total = max(1, attempts)
+    raw = b""
+    for attempt in range(total):
+        request = urllib.request.Request(url, data=data, headers=dict(headers))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read(4 * 1024 * 1024)
+            break
+        except urllib.error.HTTPError as exc:
+            code = int(getattr(exc, "code", 0) or 0)
+            if code in TRANSIENT_CODES and attempt + 1 < total:
+                delay = _retry_delay(exc, attempt)
+                try:
+                    exc.close()
+                except Exception:  # noqa: BLE001 - best effort cleanup
+                    pass
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            raise TranslateError(_http_message(exc, action)) from exc
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", exc)
+            raise TranslateError(
+                "اتصال به سرور ترجمه برقرار نشد: %s. آدرس پایه و اجرای سرور را "
+                "بررسی کن." % reason
+            ) from exc
+        except TimeoutError as exc:
+            raise TranslateError(
+                "پاسخی از سرور ترجمه نرسید (timeout). اگر مدل سنگین است، "
+                "زمان انتظار (timeout) را در تنظیمات بیشتر کن یا مدل سریع‌تری "
+                "انتخاب کن."
+            ) from exc
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -686,21 +734,45 @@ def provider_entries(
     return entries
 
 
+def _chain_hint(errors: list[str]) -> str:
+    joined = "\n".join(errors)
+    if "HTTP 429" in joined or "HTTP 50" in joined:
+        return (
+            "\nراهنما: خطای 429/50x معمولاً گذراست؛ چند لحظه بعد دوباره تلاش کن، "
+            "یا در «زنجیرهٔ جایگزین» یک مدل سبک‌تر (مثل gemini-3.1-flash-lite) اضافه کن."
+        )
+    return ""
+
+
 def _translate_chunk_chain(
     chunk: str,
     entries: list[tuple[TranslateSettings, str, str]],
     start: int = 0,
-) -> tuple[str, int]:
+    skip: set[int] | None = None,
+) -> tuple[str, int, set[int]]:
+    """Translate one chunk, walking the chain; return (text, entry, failures).
+
+    ``failures`` lists entries that failed for this chunk so the caller can
+    skip them for the remaining chunks and avoid burning the timeout again.
+    """
     errors: list[str] = []
+    failed: set[int] = set()
     order = list(range(start, len(entries))) + list(range(0, start))
     for index in order:
+        if skip and index in skip:
+            continue
         candidate, key, label = entries[index]
         try:
-            return _translate_chunk(chunk, candidate, key), index
+            return _translate_chunk(chunk, candidate, key), index, failed
         except TranslateError as exc:
+            failed.add(index)
             errors.append("%s/%s: %s" % (label, candidate.model, exc))
+    if not errors:
+        errors.append("همهٔ providerهای زنجیره قبلاً برای این درخواست ناموفق بودند.")
     raise TranslateError(
-        "همهٔ providerها ناموفق بودند:\n- " + "\n- ".join(errors)
+        "همهٔ providerها ناموفق بودند:\n- "
+        + "\n- ".join(errors)
+        + _chain_hint(errors)
     )
 
 
@@ -730,7 +802,9 @@ def complete_with_fallback(
         except TranslateError as exc:
             errors.append("%s/%s: %s" % (label, candidate.model, exc))
     raise TranslateError(
-        "هیچ providerی پاسخ نداد:\n- " + "\n- ".join(errors)
+        "هیچ providerی پاسخ نداد:\n- "
+        + "\n- ".join(errors)
+        + _chain_hint(errors)
     )
 
 
@@ -792,9 +866,13 @@ def translate_text(
     entries = provider_entries(settings, store, api_key)
     chunks = chunk_text(cleaned)
     active = 0
+    skipped: set[int] = set()
     results: list[str] = []
     for chunk in chunks:
-        translated, active = _translate_chunk_chain(chunk, entries, active)
+        translated, active, failed = _translate_chunk_chain(
+            chunk, entries, active, skipped
+        )
+        skipped |= failed
         results.append(translated)
     used = entries[active][0]
     return {

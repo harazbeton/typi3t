@@ -50,6 +50,9 @@ class FakeProvider(BaseHTTPRequestHandler):
         self.server.calls.append({"method": "GET", "path": self.path})
         if self.server.require_key and not self.headers.get("Authorization"):
             return self._send(401, {"error": {"message": "missing key"}})
+        if getattr(self.server, "fail_times", 0):
+            self.server.fail_times -= 1
+            return self._send(503, {"error": {"message": "model overloaded"}})
         if self.path.rstrip("/").endswith("/models"):
             return self._send(
                 200, {"data": [{"id": "fake-1"}, {"id": "fake-2"}]}
@@ -73,6 +76,9 @@ class FakeProvider(BaseHTTPRequestHandler):
         )
         if self.server.require_key and not self.headers.get("Authorization"):
             return self._send(401, {"error": {"message": "missing key"}})
+        if getattr(self.server, "fail_times", 0):
+            self.server.fail_times -= 1
+            return self._send(503, {"error": {"message": "model overloaded"}})
         if not self.path.rstrip("/").endswith("/chat/completions"):
             return self._send(404, {"error": {"message": "not found"}})
         text = ""
@@ -101,6 +107,7 @@ class ProviderServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider)
         self.httpd.calls = []
         self.httpd.require_key = False
+        self.httpd.fail_times = 0
         self.thread = threading.Thread(
             target=self.httpd.serve_forever,
             kwargs={"poll_interval": 0.1},
@@ -249,6 +256,7 @@ class ProviderTests(unittest.TestCase):
     def setUp(self):
         self.provider.httpd.calls.clear()
         self.provider.httpd.require_key = False
+        self.provider.httpd.fail_times = 0
 
     def settings(self, **overrides) -> TranslateSettings:
         data = {
@@ -281,6 +289,30 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(TranslateError) as caught:
             translate_text("سلام", self.settings())
         self.assertIn("401", str(caught.exception))
+
+    def test_transient_503_is_retried_and_then_succeeds(self):
+        self.provider.httpd.fail_times = 2
+        result = translate_text("سلام", self.settings())
+        self.assertEqual(result["translation"], "EN: سلام")
+        posts = [call for call in self.provider.calls if call["method"] == "POST"]
+        self.assertEqual(len(posts), 3)
+
+    def test_503_after_retries_mentions_the_status_and_a_hint(self):
+        self.provider.httpd.fail_times = 9
+        with self.assertRaises(TranslateError) as caught:
+            translate_text("سلام", self.settings())
+        message = str(caught.exception)
+        self.assertIn("503", message)
+        self.assertIn("gemini-3.1-flash-lite", message)
+        posts = [call for call in self.provider.calls if call["method"] == "POST"]
+        self.assertEqual(len(posts), 3)
+
+    def test_client_errors_are_not_retried(self):
+        self.provider.httpd.require_key = True
+        with self.assertRaises(TranslateError):
+            translate_text("سلام", self.settings())
+        posts = [call for call in self.provider.calls if call["method"] == "POST"]
+        self.assertEqual(len(posts), 1)
 
     def test_openai_without_key_is_rejected_before_the_call(self):
         self.provider.httpd.calls.clear()
@@ -334,6 +366,31 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(result["fallbacks_used"])
         self.assertEqual(result["attempts"], 2)
         self.assertEqual(result["model"], "fake")
+
+    def test_failed_entry_is_skipped_for_later_chunks(self):
+        calls = []
+
+        def fake_chunk(chunk, settings, key):
+            calls.append(settings.model)
+            if settings.model == "slow":
+                raise TranslateError("timeout")
+            return "EN: " + chunk
+
+        settings = self.settings(
+            model="slow",
+            fallbacks=[
+                {
+                    "provider": "custom",
+                    "base_url": "http://127.0.0.1:1/v1",
+                    "model": "fast",
+                }
+            ],
+        )
+        with mock.patch.object(tr, "_translate_chunk", side_effect=fake_chunk):
+            result = translate_text("سلام\n\nدنیا", settings)
+        self.assertEqual(calls, ["slow", "fast", "fast"])
+        self.assertEqual(result["translation"].count("EN: "), 2)
+        self.assertEqual(result["model"], "fast")
 
     def test_fallbacks_are_limited_and_keep_saved_ids(self):
         with self.assertRaises(TranslateError):
@@ -457,6 +514,7 @@ class TranslateWebTests(unittest.TestCase):
     def setUp(self):
         self.provider.httpd.calls.clear()
         self.provider.httpd.require_key = False
+        self.provider.httpd.fail_times = 0
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.directory = Path(self.tmp.name)
