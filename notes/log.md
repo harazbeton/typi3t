@@ -995,12 +995,17 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - **۴۲۷ تست پاس** (۳ skip): `.\.venv\Scripts\python.exe -m unittest discover -s tests`
 - `py_compile` فایل‌های تغییر‌یافته و `node --check` روی `app.js` بدون خطا.
 - تست واقعی provider با تنظیمات فعلی کاربر: probe موفق، ۷۰ مدل.
+- تست واقعی `models.check`: Shenava نصب‌شده «آماده/به‌روز» و دیاریزیشن
+  «به‌روز» گزارش شد (پیش از حذف `persian_itn.py` از فهرست الزامی، مدل نصب‌شده
+  اشتباهاً «ناقص» می‌شد).
+- بیلد و نصب‌کننده ساخته شد:
+  `dist\typi3t\` و `dist\installer\typi3t-setup-0.1.0.exe` (۴۹۳MB).
+  `typi3t.exe --help` از بستهٔ frozen جواب داد.
 
 ### باقی‌مانده
 
 - [ ] تست دستی UI: افزودن/جابه‌جایی fallback، ذخیرهٔ کلید هر entry، دانلود مدل
       (Shenava ~۴۳۸MB) و مشاهدهٔ پیشرفت.
-- [ ] بیلد/نصب‌کنندهٔ جدید و بررسی اینکه `models.py` در hiddenimports/spec هست.
 - [ ] tinyasr همچنان GPL-3.0 و خارج از بستهٔ نصب؛ دانلود فقط با تأیید کاربر.
 
 
