@@ -1395,6 +1395,169 @@ select.compact { width: auto; height: 34px; padding: 0 30px 0 10px; font-size: 1
   outline: none;
 }
 
+.studio-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--stroke);
+  background: var(--panel-2);
+}
+.studio-tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.studio-tools .status-line { margin: 0; }
+
+.studio-media {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
+  width: min(520px, 100%);
+}
+.studio-media audio { width: 100%; height: 38px; }
+.studio-media video {
+  width: 100%;
+  max-height: 320px;
+  border-radius: 12px;
+  background: #000;
+}
+
+.studio-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--stroke);
+}
+.studio-tab {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.studio-tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
+.studio-tab.active {
+  color: #e9edf5;
+  background: rgba(139, 92, 246, 0.16);
+  border-color: rgba(167, 139, 250, 0.4);
+}
+
+.studio-pane { display: flex; flex-direction: column; gap: 12px; }
+.studio-pane-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.studio-pane-toolbar .btn { margin-inline-start: 0; }
+.studio-pane-toolbar .progress { flex: 1 1 150px; }
+.progress[hidden] { display: none; }
+
+.translation-row { grid-template-columns: 92px 84px minmax(0, 1fr); }
+.translation-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.translation-source {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.7;
+  padding: 0 2px;
+  overflow-wrap: anywhere;
+}
+.seg-translation { direction: auto; }
+
+.studio-speaker-voices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--stroke);
+  background: var(--panel-2);
+}
+.speaker-voices-title { font-size: 12px; color: var(--muted); }
+.speaker-voice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.speaker-voice-row select { min-width: 160px; }
+
+.studio-dub-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--stroke);
+  background: var(--panel-2);
+}
+.dub-result-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dub-result-label { font-size: 12px; color: var(--muted); min-width: 110px; }
+.dub-result-row audio { flex: 1 1 280px; height: 38px; }
+.dub-result-row video {
+  width: 100%;
+  max-height: 340px;
+  border-radius: 12px;
+  background: #000;
+}
+
+.studio-output-summary {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.studio-output-summary li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.studio-output-summary li.ready { color: #d7deea; }
+.studio-output-summary li.missing { opacity: 0.55; }
+.out-mark { width: 16px; text-align: center; color: var(--green); }
+li.missing .out-mark { color: var(--dim); }
+
+.studio-export-list {
+  list-style: none;
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+  background: rgba(0, 0, 0, 0.2);
+  font: 11.5px/1.7 "Cascadia Mono", Consolas, monospace;
+  max-height: 220px;
+  overflow: auto;
+}
+.studio-export-list:empty { display: none; }
+.studio-export-list li { overflow-wrap: anywhere; }
+.numeric { width: 74px; }
+#studio-voice-preview audio { margin-top: 4px; height: 34px; }
+
 /* ── translate ──────────────────────────────────────────────── */
 
 .translate-toolbar {

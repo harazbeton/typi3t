@@ -48,8 +48,14 @@ client_analysis = Analysis(
         "soundcard",
         "typi3t_client.history",
         "typi3t_client.webui.ava_tts",
+        "typi3t_client.webui.dubbing",
         "typi3t_client.webui.models",
         "typi3t_client.webui.polish",
+        "typi3t_client.webui.studio",
+        "typi3t_client.webui.tools",
+        "typi3t_client.webui.translate",
+        "typi3t_client.webui.tts",
+        "numpy",
     ]
     + soundcard_hidden
     + ort_hidden,

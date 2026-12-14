@@ -1,9 +1,12 @@
-"""Studio: uploaded audio, timed transcription and export.
+"""Studio: uploaded audio/video, timed transcription, translation and dubbing.
 
 The web shell writes uploads to ``%APPDATA%\\typi3t\\studio`` and runs the core
-CLI (``typi3t-core transcribe --timestamps``) in a worker thread. Jobs are kept
-in ``history.json`` so the Studio list survives a restart; the oldest audio
-files are pruned once the list grows past ``MAX_JOBS``.
+CLI (``typi3t-core transcribe --timestamps``) in a worker thread. Translation
+of timed segments and TTS dubbing run in the same store, one worker per job at
+a time, and every stage updates ``status``/``stage``/``progress`` so the page
+can show live feedback. Jobs are kept in ``history.json`` so the Studio list
+survives a restart; the oldest jobs (source media, ASR wav, TTS clips and dub
+outputs) are pruned once the list grows past ``MAX_JOBS``.
 """
 
 from __future__ import annotations
@@ -23,17 +26,40 @@ from .. import launcher
 from ..config import ClientConfig, config_dir, load_config
 from ..settings import guessed_model_dir, guessed_tinyasr_dir
 
-AUDIO_EXTENSIONS = (".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm")
-CONVERT_EXTENSIONS = (".mp3", ".m4a", ".ogg", ".flac", ".webm")
+AUDIO_EXTENSIONS = (
+    ".wav",
+    ".mp3",
+    ".m4a",
+    ".ogg",
+    ".flac",
+    ".aac",
+    ".wma",
+    ".opus",
+)
+VIDEO_EXTENSIONS = (
+    ".mp4",
+    ".mkv",
+    ".mov",
+    ".avi",
+    ".m4v",
+    ".ts",
+    ".webm",
+    ".flv",
+    ".wmv",
+)
+UPLOAD_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_EXTENSIONS
+TTS_ENGINES = ("sapi", "piper", "ava")
+DUB_LANGUAGES = ("fa", "en")
 MAX_JOBS = 25
 MAX_SEGMENTS = 10000
+MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 TRANSCRIBE_TIMEOUT = 3 * 60 * 60  # a long lecture on a slow CPU
 # Keep the frozen core console from flashing a window over the shell.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class StudioError(RuntimeError):
-    """Raised when an upload, transcription or export cannot be done."""
+    """Raised when an upload, transcription, translation or export fails."""
 
 
 @dataclass
@@ -51,6 +77,15 @@ class StudioJob:
     speakers: int = -1
     process: subprocess.Popen | None = None
     cancelled: bool = False
+    kind: str = "audio"  # audio | video
+    source: str = ""  # original upload (kept for video files)
+    stage: str = ""  # convert | transcribe | translate | tts | mix | export
+    progress: int = 0
+    message: str = ""
+    target: str = ""
+    translation: str = ""
+    dub: dict = field(default_factory=dict)
+    options: dict = field(default_factory=dict)
 
     @property
     def path(self) -> Path:
@@ -66,6 +101,11 @@ def safe_name(raw: str) -> str:
     if not Path(name).suffix:
         name += ".wav"
     return name[:120]
+
+
+def needs_ffmpeg(raw_name: str) -> bool:
+    """True when the suffix cannot be read as WAV without ffmpeg."""
+    return Path(str(raw_name or "")).suffix.lower() != ".wav"
 
 
 def job_id() -> str:
@@ -86,18 +126,22 @@ def probe_duration(path: Path) -> float:
 
 
 def convert_to_wav(source: Path, target: Path) -> None:
-    """Convert a compressed file with ffmpeg, when it is installed."""
-    ffmpeg = shutil.which("ffmpeg")
+    """Convert any ffmpeg-readable audio/video file to 16 kHz mono PCM WAV."""
+    from . import tools
+
+    ffmpeg = tools.ffmpeg_path()
     if not ffmpeg:
         raise StudioError(
-            "MP3/M4A/FLAC بدون ffmpeg پشتیبانی نمی‌شود؛ WAV بده یا ffmpeg را نصب کن."
+            "برای ویدئو یا فرمت‌های فشرده (MP3/M4A/FLAC/…) اول ffmpeg را نصب کن؛ "
+            "دکمهٔ «نصب ffmpeg» در همین صفحه است."
         )
     result = subprocess.run(
         [
-            ffmpeg,
+            str(ffmpeg),
             "-y",
             "-i",
             str(source),
+            "-vn",
             "-ac",
             "1",
             "-ar",
@@ -110,9 +154,10 @@ def convert_to_wav(source: Path, target: Path) -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=600,
+        timeout=1800,
+        creationflags=NO_WINDOW,
     )
-    if result.returncode != 0:
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size <= 0:
         tail = (result.stderr or "").strip().splitlines()[-3:]
         raise StudioError("ffmpeg: " + " | ".join(tail or ["conversion failed"]))
 
@@ -128,6 +173,10 @@ def _srt_time(seconds: float) -> str:
     return "%02d:%02d:%02d,%03d" % (hours, minutes, secs, millis)
 
 
+def _vtt_time(seconds: float) -> str:
+    return _srt_time(seconds).replace(",", ".")
+
+
 def _speaker_label(segment: dict) -> str:
     speaker = segment.get("speaker")
     if not speaker:
@@ -135,23 +184,54 @@ def _speaker_label(segment: dict) -> str:
     return "گوینده %s: " % speaker
 
 
-def build_txt(segments: list[dict]) -> str:
-    lines = [str(segment.get("text") or "").strip() for segment in segments]
-    return "\n".join(line for line in lines if line).strip() + "\n"
+def _segment_text(segment: dict, field_name: str = "text") -> str:
+    return str(segment.get(field_name) or "").strip()
 
 
-def build_srt(segments: list[dict]) -> str:
+def build_txt(segments: list[dict], field_name: str = "text") -> str:
+    lines = [_segment_text(segment, field_name) for segment in segments]
+    lines = [line for line in lines if line]
+    return "\n".join(lines).strip() + ("\n" if lines else "")
+
+
+def build_srt(segments: list[dict], field_name: str = "text") -> str:
     blocks = []
-    for index, segment in enumerate(segments, start=1):
-        text = _speaker_label(segment) + str(segment.get("text") or "").strip()
-        if not text.strip():
+    index = 0
+    for segment in segments:
+        text = _segment_text(segment, field_name)
+        if not text:
             continue
+        index += 1
+        if field_name == "text":
+            text = _speaker_label(segment) + text
         blocks.append(
             "%d\n%s --> %s\n%s\n"
             % (
                 index,
                 _srt_time(segment.get("start", 0)),
                 _srt_time(segment.get("end", 0)),
+                text.strip(),
+            )
+        )
+    return "\n".join(blocks)
+
+
+def build_vtt(segments: list[dict], field_name: str = "text") -> str:
+    blocks = ["WEBVTT", ""]
+    index = 0
+    for segment in segments:
+        text = _segment_text(segment, field_name)
+        if not text:
+            continue
+        index += 1
+        if field_name == "text":
+            text = _speaker_label(segment) + text
+        blocks.append(
+            "%d\n%s --> %s\n%s\n"
+            % (
+                index,
+                _vtt_time(segment.get("start", 0)),
+                _vtt_time(segment.get("end", 0)),
                 text.strip(),
             )
         )
@@ -168,6 +248,7 @@ def build_json(name: str, segments: list[dict], duration: float = 0.0) -> str:
                 "end": round(float(segment.get("end", 0.0)), 2),
                 "speaker": segment.get("speaker") or None,
                 "text": str(segment.get("text") or "").strip(),
+                "translation": str(segment.get("translation") or "").strip(),
             }
             for segment in segments
         ],
@@ -175,12 +256,20 @@ def build_json(name: str, segments: list[dict], duration: float = 0.0) -> str:
     return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
 
-def export_content(fmt: str, name: str, segments: list[dict], duration: float = 0.0) -> str:
+def export_content(
+    fmt: str,
+    name: str,
+    segments: list[dict],
+    duration: float = 0.0,
+    field_name: str = "text",
+) -> str:
     fmt = (fmt or "txt").lower()
     if fmt == "txt":
-        return build_txt(segments)
+        return build_txt(segments, field_name)
     if fmt == "srt":
-        return build_srt(segments)
+        return build_srt(segments, field_name)
+    if fmt == "vtt":
+        return build_vtt(segments, field_name)
     if fmt == "json":
         return build_json(name, segments, duration)
     raise StudioError("unsupported export format: %s" % fmt)
@@ -190,7 +279,7 @@ def export_content(fmt: str, name: str, segments: list[dict], duration: float = 
 
 
 class StudioStore:
-    """Owns the job list, the audio files and the history file."""
+    """Owns the job list, the uploaded media and the history file."""
 
     def __init__(
         self,
@@ -203,6 +292,10 @@ class StudioStore:
         base = self.config_file.parent if self.config_file is not None else config_dir()
         self.root = Path(root) if root is not None else base / "studio"
         self.audio_dir = self.root / "audio"
+        self.media_dir = self.root / "media"
+        self.dub_dir = self.root / "dub"
+        self.tts_dir = self.root / "tts"
+        self.exports_dir = self.root / "exports"
         self.history_file = self.root / "history.json"
         self._lock = threading.RLock()
         self._jobs: dict[str, StudioJob] = {}
@@ -230,12 +323,25 @@ class StudioStore:
                     text=str(entry.get("text") or ""),
                     diarize=bool(entry.get("diarize")),
                     speakers=int(entry.get("speakers") or -1),
+                    kind=str(entry.get("kind") or "audio"),
+                    source=str(entry.get("source") or ""),
+                    stage=str(entry.get("stage") or ""),
+                    progress=int(entry.get("progress") or 0),
+                    message=str(entry.get("message") or ""),
+                    target=str(entry.get("target") or ""),
+                    translation=str(entry.get("translation") or ""),
+                    dub=dict(entry.get("dub") or {}),
+                    options=dict(entry.get("options") or {}),
                 )
             except (KeyError, TypeError, ValueError):
                 continue
+            for segment in job.segments:
+                if isinstance(segment, dict):
+                    segment.setdefault("translation", "")
             if job.status == "running":
                 job.status = "error"
-                job.error = "the app closed while transcribing"
+                job.stage = ""
+                job.error = "the app closed while working"
             self._jobs[job.id] = job
 
     def _save(self) -> None:
@@ -255,6 +361,15 @@ class StudioStore:
                     "text": job.text,
                     "diarize": job.diarize,
                     "speakers": job.speakers,
+                    "kind": job.kind,
+                    "source": job.source,
+                    "stage": job.stage,
+                    "progress": job.progress,
+                    "message": job.message,
+                    "target": job.target,
+                    "translation": job.translation,
+                    "dub": job.dub,
+                    "options": job.options,
                 }
             )
         try:
@@ -272,19 +387,24 @@ class StudioStore:
     def new_job(self, raw_name: str) -> StudioJob:
         name = safe_name(raw_name)
         suffix = Path(name).suffix.lower()
-        if suffix not in AUDIO_EXTENSIONS:
+        if suffix not in UPLOAD_EXTENSIONS:
             raise StudioError(
-                "این پسوند پشتیبانی نمی‌شود؛ WAV یا (با ffmpeg) MP3/M4A/FLAC بده."
+                "این پسوند پشتیبانی نمی‌شود؛ صوت (WAV/MP3/M4A/FLAC/OGG) یا "
+                "ویدئو (MP4/MKV/MOV/WEBM/AVI) بده."
             )
-        self.audio_dir.mkdir(parents=True, exist_ok=True)
+        kind = "video" if suffix in VIDEO_EXTENSIONS else "audio"
         identifier = job_id()
-        path = self.audio_dir / (identifier + suffix)
+        directory = self.media_dir if kind == "video" else self.audio_dir
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / (identifier + suffix)
         job = StudioJob(
             id=identifier,
             name=name,
             file=str(path),
+            source=str(path),
             created=time.time(),
             status="uploading",
+            kind=kind,
         )
         with self._lock:
             self._jobs[identifier] = job
@@ -295,39 +415,74 @@ class StudioStore:
         if not path.is_file() or path.stat().st_size <= 0:
             self.discard(job)
             raise StudioError("فایل خالی یا ناقص است.")
-        if path.suffix.lower() in CONVERT_EXTENSIONS:
-            converted = path.with_suffix(".wav")
-            try:
-                convert_to_wav(path, converted)
-            except StudioError:
-                path.unlink(missing_ok=True)
-                with self._lock:
-                    self._jobs.pop(job.id, None)
-                raise
-            path.unlink(missing_ok=True)
-            path = converted
+        suffix = path.suffix.lower()
+        converted: Path | None = None
         try:
-            duration = probe_duration(path)
+            if suffix == ".wav":
+                duration = probe_duration(path)
+            else:
+                converted = self.audio_dir / (job.id + ".wav")
+                self.audio_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    convert_to_wav(path, converted)
+                except StudioError:
+                    converted.unlink(missing_ok=True)
+                    raise
+                duration = probe_duration(converted)
         except StudioError:
-            path.unlink(missing_ok=True)
+            if converted is not None:
+                converted.unlink(missing_ok=True)
+            self._cleanup_files(job)
             with self._lock:
                 self._jobs.pop(job.id, None)
             raise
         with self._lock:
-            job.file = str(path)
+            if suffix == ".wav":
+                job.file = str(path)
+                job.source = str(path)
+            elif job.kind == "video":
+                # Keep the video for ducking and the muxed MP4 output.
+                job.source = str(path)
+                job.file = str(converted)
+            else:
+                # Compressed audio: the 16 kHz WAV is all Studio needs.
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                job.source = str(converted)
+                job.file = str(converted)
             job.duration = round(duration, 2)
             job.status = "uploaded"
+            job.stage = ""
+            job.progress = 100
+            job.message = ""
         self._prune()
         self._save()
         return job
 
     def discard(self, job: StudioJob) -> None:
-        try:
-            job.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        self._cleanup_files(job)
         with self._lock:
             self._jobs.pop(job.id, None)
+
+    def _cleanup_files(self, job: StudioJob) -> None:
+        paths = {str(job.file), str(job.source)}
+        for key in ("wav", "mp3", "video"):
+            value = (job.dub or {}).get(key)
+            if value:
+                paths.add(str(value))
+        for value in paths:
+            if not value:
+                continue
+            try:
+                Path(value).unlink(missing_ok=True)
+            except OSError:
+                pass
+        try:
+            shutil.rmtree(self.tts_dir / job.id, ignore_errors=True)
+        except OSError:
+            pass
 
     def get(self, identifier: str) -> StudioJob | None:
         with self._lock:
@@ -338,10 +493,13 @@ class StudioStore:
             job = self._jobs.pop(identifier, None)
         if job is None:
             return False
-        try:
-            job.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if job.process is not None:
+            job.cancelled = True
+            try:
+                job.process.terminate()
+            except OSError:
+                pass
+        self._cleanup_files(job)
         self._save()
         return True
 
@@ -353,31 +511,147 @@ class StudioStore:
             return [self._summary(job) for job in jobs]
 
     def _summary(self, job: StudioJob) -> dict:
+        dub = job.dub or {}
         return {
             "id": job.id,
             "name": job.name,
             "created": job.created,
             "status": job.status,
+            "stage": job.stage,
+            "progress": job.progress,
             "duration": job.duration,
             "has_audio": job.path.is_file(),
             "segments": len(job.segments),
+            "kind": job.kind,
+            "target": job.target,
+            "has_translation": any(
+                str(segment.get("translation") or "").strip()
+                for segment in job.segments
+            ),
+            "has_dub": bool(dub.get("wav")),
+            "has_video": bool(dub.get("video")),
         }
 
     def payload(self, job: StudioJob) -> dict:
         with self._lock:
+            dub = job.dub or {}
             return {
                 "id": job.id,
                 "name": job.name,
                 "created": job.created,
                 "status": job.status,
+                "stage": job.stage,
+                "progress": job.progress,
+                "message": job.message,
                 "duration": job.duration,
                 "segments": [dict(segment) for segment in job.segments],
                 "text": job.text,
+                "translation": job.translation,
+                "target": job.target,
                 "error": job.error,
                 "diarize": job.diarize,
                 "speakers": job.speakers,
+                "kind": job.kind,
+                "options": dict(job.options or {}),
                 "has_audio": job.path.is_file(),
+                "has_source": bool(job.source) and Path(job.source).is_file(),
+                "dub": {
+                    "ready": bool(dub.get("wav")),
+                    "wav": bool(dub.get("wav")) and Path(str(dub.get("wav"))).is_file(),
+                    "mp3": bool(dub.get("mp3")) and Path(str(dub.get("mp3"))).is_file(),
+                    "video": bool(dub.get("video")) and Path(str(dub.get("video"))).is_file(),
+                    "engine": dub.get("engine") or "",
+                    "mode": dub.get("mode") or "",
+                    "duck": dub.get("duck") or 0.0,
+                    "fit": bool(dub.get("fit", True)),
+                    "voice": dub.get("voice") or "",
+                    "voices": dict(dub.get("voices") or {}),
+                    "duration": dub.get("duration") or 0.0,
+                    "segments": list(dub.get("segments") or []),
+                },
             }
+
+    def export_all(
+        self,
+        job: StudioJob,
+        segments=None,
+        folder: str | Path | None = None,
+    ) -> dict:
+        """Write every available output into one folder.
+
+        Files: ``<name>.txt/.srt/.vtt/.json`` for the source transcript,
+        ``<name>.translated.*`` when a translation exists and
+        ``<name>.dub.wav/.dub.mp3/.dubbed.mp4`` for the dubbing artifacts.
+        """
+        self._apply_segment_edits(job, segments)
+        if job.segments:
+            rows = [dict(segment) for segment in job.segments]
+        elif isinstance(segments, list):
+            rows = [
+                dict(segment)
+                for segment in segments
+                if isinstance(segment, dict)
+                and str(segment.get("text") or "").strip()
+            ]
+        else:
+            rows = []
+        if not rows:
+            raise StudioError("متنی برای خروجی وجود ندارد.")
+        base = Path(folder) if folder else self.exports_dir / job.id
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise StudioError("ساخت پوشهٔ خروجی ناموفق بود: %s" % exc) from exc
+        stem = Path(safe_name(job.name)).stem or "studio"
+        written: list[str] = []
+
+        def save_text(name: str, content: str) -> None:
+            if not content.strip():
+                return
+            target = base / name
+            try:
+                target.write_text(content, encoding="utf-8")
+            except OSError as exc:
+                raise StudioError("ذخیرهٔ %s ناموفق بود: %s" % (name, exc)) from exc
+            written.append(str(target))
+
+        save_text(stem + ".txt", build_txt(rows))
+        save_text(stem + ".srt", build_srt(rows))
+        save_text(stem + ".vtt", build_vtt(rows))
+        save_text(stem + ".json", build_json(job.name, rows, job.duration))
+        has_translation = any(
+            str(segment.get("translation") or "").strip() for segment in rows
+        )
+        if has_translation:
+            save_text(stem + ".translated.txt", build_txt(rows, "translation"))
+            save_text(stem + ".translated.srt", build_srt(rows, "translation"))
+            save_text(stem + ".translated.vtt", build_vtt(rows, "translation"))
+        dub = job.dub or {}
+        for key, suffix in (("wav", ".dub.wav"), ("mp3", ".dub.mp3"), ("video", ".dubbed.mp4")):
+            value = dub.get(key)
+            if not value:
+                continue
+            source = Path(str(value))
+            if not source.is_file():
+                continue
+            target = base / (stem + suffix)
+            try:
+                shutil.copy2(source, target)
+            except OSError as exc:
+                raise StudioError("کپی خروجی %s ناموفق بود: %s" % (suffix, exc)) from exc
+            written.append(str(target))
+        return {"ok": True, "path": str(base), "files": written}
+
+    def artifact_path(self, job: StudioJob, kind: str) -> Path | None:
+        mapping = {"dub_wav": "wav", "dub_mp3": "mp3", "dub_video": "video"}
+        key = mapping.get(str(kind or ""))
+        if not key:
+            return None
+        value = (job.dub or {}).get(key)
+        if not value:
+            return None
+        path = Path(str(value))
+        return path if path.is_file() else None
 
     def _prune(self) -> None:
         with self._lock:
@@ -385,11 +659,47 @@ class StudioStore:
                 self._jobs.values(), key=lambda item: item.created, reverse=True
             )
             for job in jobs[MAX_JOBS:]:
-                try:
-                    job.path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                self._cleanup_files(job)
                 self._jobs.pop(job.id, None)
+
+    # -- shared helpers --------------------------------------------------
+
+    def _mark(self, job: StudioJob, stage: str, progress: int, message: str = "", save: bool = True) -> None:
+        with self._lock:
+            job.stage = stage
+            job.progress = max(0, min(100, int(progress)))
+            job.message = message
+        if save:
+            self._save()
+
+    def _apply_segment_edits(self, job: StudioJob, segments) -> None:
+        """Copy edited text/translation from the page onto the stored rows."""
+        if not isinstance(segments, list) or not segments:
+            return
+        stored = job.segments
+        if len(segments) == len(stored):
+            pairs = list(zip(stored, segments))
+        else:
+            pairs = []
+            for entry in segments:
+                if not isinstance(entry, dict):
+                    continue
+                try:
+                    start = float(entry.get("start") or 0.0)
+                except (TypeError, ValueError):
+                    continue
+                for origin in stored:
+                    if abs(float(origin.get("start") or 0.0) - start) <= 0.08:
+                        pairs.append((origin, entry))
+                        break
+        for origin, entry in pairs:
+            if not isinstance(entry, dict):
+                continue
+            text = str(entry.get("text") or "").strip()
+            if text:
+                origin["text"] = text
+            if "translation" in entry:
+                origin["translation"] = str(entry.get("translation") or "").strip()
 
     # -- transcription ---------------------------------------------------
 
@@ -405,11 +715,18 @@ class StudioStore:
             raise StudioError("job not found")
         with self._lock:
             if job.status == "running":
-                raise StudioError("این فایل همین حالا در حال رونویسی است.")
+                raise StudioError("این فایل همین حالا در حال پردازش است.")
+            self._clear_outputs(job)
             job.status = "running"
             job.error = ""
+            job.stage = "transcribe"
+            job.progress = 5
+            job.message = "در حال رونویسی…"
             job.segments = []
             job.text = ""
+            job.translation = ""
+            job.target = ""
+            job.options = {}
             job.cancelled = False
             job.diarize = bool(diarize)
             job.speakers = int(speakers) if diarize else -1
@@ -423,15 +740,30 @@ class StudioStore:
         thread.start()
         return job
 
+    def _clear_outputs(self, job: StudioJob) -> None:
+        for value in (job.dub or {}).values():
+            if isinstance(value, str) and value:
+                try:
+                    Path(value).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        job.dub = {}
+        try:
+            shutil.rmtree(self.tts_dir / job.id, ignore_errors=True)
+        except OSError:
+            pass
+
     def cancel(self, identifier: str) -> bool:
         job = self.get(identifier)
-        if job is None or job.process is None:
+        if job is None or job.status != "running":
             return False
         job.cancelled = True
-        try:
-            job.process.terminate()
-        except OSError:
-            return False
+        process = job.process
+        if process is not None:
+            try:
+                process.terminate()
+            except OSError:
+                pass
         return True
 
     def _config(self) -> ClientConfig:
@@ -443,7 +775,6 @@ class StudioStore:
         config = self._config()
         model_dir = guessed_model_dir(config)
         tinyasr_dir = guessed_tinyasr_dir(config)
-        extra = [str(job.path), "--json", "--timestamps"]
         if job.diarize:
             extra = [str(job.path), "--json", "--diarize"]
             if job.speakers and job.speakers > 0:
@@ -451,6 +782,16 @@ class StudioStore:
             directory = _diarization_dir()
             if directory is not None:
                 extra.extend(["--diarization-dir", str(directory)])
+        else:
+            extra = [
+                str(job.path),
+                "--json",
+                "--timestamps",
+                "--silence",
+                "0.45",
+                "--max-segment",
+                "10",
+            ]
         return launcher.core_subcommand(
             "transcribe",
             extra,
@@ -495,11 +836,17 @@ class StudioStore:
             if not segments:
                 self._set_error(job, "متنی تشخیص داده نشد (سکوت یا نویز زیاد).")
                 return
+            for segment in segments:
+                segment.setdefault("translation", "")
             text = "\n".join(str(item.get("text") or "") for item in segments)
             with self._lock:
                 job.segments = segments
                 job.text = text
+                job.translation = ""
                 job.status = "done"
+                job.stage = ""
+                job.progress = 100
+                job.message = ""
                 job.error = ""
             self._save()
         except FileNotFoundError as exc:
@@ -514,12 +861,368 @@ class StudioStore:
             with self._lock:
                 job.process = None
 
-    def _set_error(self, job: StudioJob, message: str, status: str = "error") -> None:
+    # -- translation -----------------------------------------------------
+
+    def start_translation(
+        self,
+        identifier: str,
+        target: str,
+        *,
+        segments=None,
+        settings=None,
+        store=None,
+        force: bool = False,
+    ) -> StudioJob:
+        from .translate import LANGUAGE_NAMES
+
+        job = self.get(identifier)
+        if job is None:
+            raise StudioError("job not found")
+        if job.status == "running":
+            raise StudioError("این فایل همین حالا در حال پردازش است.")
+        if not job.segments:
+            raise StudioError("اول فایل را رونویسی کن.")
+        code = str(target or "").strip().lower()
+        if code == "auto" or code not in LANGUAGE_NAMES:
+            raise StudioError("زبان مقصد نامعتبر است.")
+        if settings is None:
+            raise StudioError("تنظیمات provider ترجمه در دسترس نیست.")
+        self._apply_segment_edits(job, segments)
+        if force:
+            for segment in job.segments:
+                segment["translation"] = ""
+        # A new translation makes any previous dub stale.
+        self._clear_outputs(job)
+        with self._lock:
+            job.target = code
+            job.status = "running"
+            job.stage = "translate"
+            job.progress = 0
+            job.message = "آماده‌سازی ترجمه…"
+            job.error = ""
+            job.cancelled = False
+            job.text = "\n".join(
+                str(item.get("text") or "") for item in job.segments
+            )
+        self._save()
+        thread = threading.Thread(
+            target=self._run_translation,
+            args=(job, settings, store, force),
+            name="typi3t-studio-tr-%s" % job.id,
+            daemon=True,
+        )
+        thread.start()
+        return job
+
+    def _translation_done(self, job: StudioJob, status: str) -> None:
+        with self._lock:
+            job.status = status
+            job.stage = ""
+            job.progress = 100 if status == "done" else job.progress
+            job.message = ""
+            job.translation = "\n".join(
+                str(item.get("translation") or "").strip()
+                for item in job.segments
+                if str(item.get("translation") or "").strip()
+            )
+        self._save()
+
+    def _run_translation(self, job: StudioJob, settings, store, force: bool) -> None:
+        from dataclasses import replace
+
+        from .translate import TranslateError, translate_lines
+
+        candidate = replace(settings, target=job.target)
+        pending = [
+            index
+            for index, segment in enumerate(job.segments)
+            if force or not str(segment.get("translation") or "").strip()
+        ]
+        if not pending:
+            self._translation_done(job, "done")
+            return
+        total = len(pending)
+        group_size = 20
+        done = 0
+        try:
+            for start in range(0, total, group_size):
+                if job.cancelled:
+                    self._translation_done(job, "cancelled")
+                    self._set_error(job, "لغو شد.", status="cancelled", clear=False)
+                    return
+                group = pending[start : start + group_size]
+                lines = [
+                    str(job.segments[index].get("text") or "") for index in group
+                ]
+                self._mark(
+                    job,
+                    "translate",
+                    5 + int(done * 90 / total),
+                    "ترجمه %d از %d" % (done + 1, total),
+                )
+                translated = translate_lines(lines, candidate, store)
+                with self._lock:
+                    for index, text in zip(group, translated):
+                        job.segments[index]["translation"] = text
+                done += len(group)
+                self._mark(
+                    job,
+                    "translate",
+                    5 + int(done * 90 / total),
+                    "ترجمه %d از %d" % (done, total),
+                )
+            if job.cancelled:
+                self._set_error(job, "لغو شد.", status="cancelled", clear=False)
+                return
+            self._translation_done(job, "done")
+        except TranslateError as exc:
+            self._translation_done(job, "error")
+            self._set_error(job, str(exc), clear=False)
+        except Exception as exc:  # noqa: BLE001 - a job must not kill the shell
+            self._translation_done(job, "error")
+            self._set_error(job, str(exc), clear=False)
+
+    # -- dubbing ---------------------------------------------------------
+
+    def start_dubbing(
+        self,
+        identifier: str,
+        options: dict | None = None,
+        segments=None,
+    ) -> StudioJob:
+        job = self.get(identifier)
+        if job is None:
+            raise StudioError("job not found")
+        if job.status == "running":
+            raise StudioError("این فایل همین حالا در حال پردازش است.")
+        if not job.segments:
+            raise StudioError("اول فایل را رونویسی کن.")
+        raw = dict(options or {})
+        engine = str(raw.get("engine") or "ava").lower()
+        if engine not in TTS_ENGINES:
+            raise StudioError("موتور TTS ناشناخته است: %s" % engine)
+        mode = str(raw.get("mode") or "replace").lower()
+        if mode not in ("replace", "duck"):
+            raise StudioError("حالت میکس نامعتبر است.")
+        try:
+            duck = float(raw.get("duck", 0.15))
+        except (TypeError, ValueError):
+            duck = 0.15
+        duck = max(0.0, min(0.6, duck))
+        fit = bool(raw.get("fit", True))
+        voice = str(raw.get("voice") or "").strip()
+        voices = raw.get("voices") if isinstance(raw.get("voices"), dict) else {}
+        voices = {
+            str(key): str(value).strip()
+            for key, value in voices.items()
+            if str(value or "").strip()
+        }
+        if job.target and job.target not in DUB_LANGUAGES:
+            raise StudioError(
+                "دوبله فعلاً فقط برای فارسی و انگلیسی پشتیبانی می‌شود؛ "
+                "برای زبان‌های دیگر می‌توانی زیرنویس ترجمه بگیری."
+            )
+        self._apply_segment_edits(job, segments)
+        if job.target:
+            missing = [
+                index + 1
+                for index, segment in enumerate(job.segments)
+                if not str(segment.get("translation") or "").strip()
+            ]
+            if missing:
+                shown = "، ".join(str(item) for item in missing[:8])
+                more = " و %d قطعهٔ دیگر" % (len(missing) - 8) if len(missing) > 8 else ""
+                raise StudioError(
+                    "اول ترجمه را کامل کن؛ این قطعه‌ها ترجمه ندارند: %s%s"
+                    % (shown, more)
+                )
+        if not any(
+            str(segment.get("translation") or segment.get("text") or "").strip()
+            for segment in job.segments
+        ):
+            raise StudioError("متنی برای دوبله وجود ندارد.")
+        options_clean = {
+            "engine": engine,
+            "mode": mode,
+            "duck": round(duck, 3),
+            "fit": fit,
+            "voice": voice,
+            "voices": voices,
+        }
+        with self._lock:
+            self._clear_outputs(job)
+            job.options = options_clean
+            job.status = "running"
+            job.stage = "tts"
+            job.progress = 0
+            job.message = "آماده‌سازی دوبله…"
+            job.error = ""
+            job.cancelled = False
+        self._save()
+        thread = threading.Thread(
+            target=self._run_dub,
+            args=(job,),
+            name="typi3t-studio-dub-%s" % job.id,
+            daemon=True,
+        )
+        thread.start()
+        return job
+
+    def _run_dub(self, job: StudioJob) -> None:
+        from . import dubbing, tts as tts_engines, tools
+
+        options = dict(job.options or {})
+        engine = options.get("engine") or "ava"
+        mode = options.get("mode") or "replace"
+        duck = float(options.get("duck", 0.15) or 0.0)
+        fit = bool(options.get("fit", True))
+        default_voice = options.get("voice") or ""
+        voices = dict(options.get("voices") or {})
+        ffmpeg = tools.ffmpeg_path()
+        ffmpeg_str = str(ffmpeg) if ffmpeg else None
+        tts_root = self.tts_dir / job.id
+        try:
+            shutil.rmtree(tts_root, ignore_errors=True)
+            tts_root.mkdir(parents=True, exist_ok=True)
+            segments = list(job.segments)
+            total = len(segments)
+            placements: list[dict] = []
+            meta: list[dict] = []
+            done = 0
+            for index, segment in enumerate(segments):
+                if job.cancelled:
+                    self._set_error(job, "لغو شد.", status="cancelled", clear=False)
+                    return
+                text = str(
+                    segment.get("translation") or segment.get("text") or ""
+                ).strip()
+                if not text:
+                    continue
+                speaker = segment.get("speaker")
+                speaker_key = "" if speaker in (None, "") else str(speaker)
+                chosen_voice = voices.get(speaker_key) or default_voice
+                clip = tts_root / ("%04d.wav" % index)
+                natural = tts_engines.synthesize(
+                    text,
+                    clip,
+                    engine=engine,
+                    voice=chosen_voice,
+                    speed=1.0,
+                    timeout=300,
+                )
+                natural_seconds = dubbing.wav_duration(natural)
+                window = max(
+                    0.3,
+                    float(segment.get("end") or 0.0)
+                    - float(segment.get("start") or 0.0),
+                )
+                speed = dubbing.fit_speed(natural_seconds, window) if fit else 1.0
+                if engine not in ("ava", "piper"):
+                    speed = 1.0
+                if speed > 1.02:
+                    tts_engines.synthesize(
+                        text,
+                        clip,
+                        engine=engine,
+                        voice=chosen_voice,
+                        speed=speed,
+                        timeout=300,
+                    )
+                    natural_seconds = dubbing.wav_duration(clip)
+                samples, rate = dubbing.read_wav_mono(clip)
+                samples = dubbing.resample(samples, rate, dubbing.SAMPLE_RATE)
+                start = max(0.0, float(segment.get("start") or 0.0))
+                placements.append({"start": start, "samples": samples})
+                meta.append(
+                    {
+                        "index": index,
+                        "start": round(start, 2),
+                        "end": round(float(segment.get("end") or 0.0), 2),
+                        "duration": round(natural_seconds, 2),
+                        "speed": round(speed, 3),
+                        "voice": chosen_voice or engine,
+                    }
+                )
+                done += 1
+                self._mark(
+                    job,
+                    "tts",
+                    5 + int(done * 55 / max(1, total)),
+                    "صداگذاری %d از %d" % (done, total),
+                    save=(done == total or done % 4 == 0),
+                )
+            if job.cancelled:
+                self._set_error(job, "لغو شد.", status="cancelled", clear=False)
+                return
+            self._mark(job, "mix", 65, "در حال میکس صدا…")
+            original = None
+            if mode == "duck":
+                source = (
+                    Path(job.source)
+                    if job.kind == "video" and job.source
+                    else job.path
+                )
+                original = dubbing.load_original_stereo(source, ffmpeg_str)
+            track = dubbing.mix_timeline(placements, job.duration, original, duck)
+            self.dub_dir.mkdir(parents=True, exist_ok=True)
+            wav_path = self.dub_dir / (job.id + ".wav")
+            dubbing.write_wav(wav_path, track)
+            result = {
+                "wav": str(wav_path),
+                "mp3": "",
+                "video": "",
+                "engine": engine,
+                "mode": mode,
+                "duck": round(duck, 3),
+                "fit": fit,
+                "voice": default_voice,
+                "voices": voices,
+                "segments": meta,
+                "duration": round(len(track) / float(dubbing.SAMPLE_RATE), 2),
+                "created": time.time(),
+            }
+            if ffmpeg_str:
+                self._mark(job, "export", 80, "ساخت MP3…")
+                result["mp3"] = str(dubbing.encode_mp3(wav_path, ffmpeg_str))
+                if job.kind == "video" and job.source:
+                    self._mark(job, "export", 88, "رندر ویدئوی دوبله‌شده…")
+                    video_path = self.dub_dir / (job.id + ".mp4")
+                    dubbing.render_video(
+                        Path(job.source), wav_path, video_path, ffmpeg_str
+                    )
+                    result["video"] = str(video_path)
+            with self._lock:
+                job.dub = result
+                job.status = "done"
+                job.stage = ""
+                job.progress = 100
+                job.message = ""
+                job.error = ""
+            self._save()
+        except (dubbing.DubError, tts_engines.TTSError, StudioError) as exc:
+            self._set_error(job, str(exc), clear=False)
+        except Exception as exc:  # noqa: BLE001 - a job must not kill the shell
+            self._set_error(job, str(exc), clear=False)
+        finally:
+            with self._lock:
+                job.process = None
+            try:
+                shutil.rmtree(tts_root, ignore_errors=True)
+            except OSError:
+                pass
+
+    def _set_error(
+        self, job: StudioJob, message: str, status: str = "error", clear: bool = True
+    ) -> None:
         with self._lock:
             job.status = status
             job.error = message
-            job.segments = []
-            job.text = ""
+            job.stage = ""
+            job.message = ""
+            if clear:
+                job.segments = []
+                job.text = ""
+                job.translation = ""
         self._save()
 
     @staticmethod

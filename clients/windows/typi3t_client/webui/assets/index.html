@@ -138,11 +138,20 @@
     <section class="page" id="page-studio">
       <div class="studio-grid">
         <div class="card studio-drop-card">
-          <input type="file" id="studio-file" accept=".wav,.mp3,.m4a,.ogg,.flac,.webm" hidden>
+          <input type="file" id="studio-file" accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.wma,.opus,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts" hidden>
           <div class="dropzone" id="studio-drop" role="button" tabindex="0">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
-            <strong>فایل صوتی را بکش و رها کن، یا کلیک کن</strong>
-            <span>WAV مستقیم · MP3 / M4A / FLAC با ffmpeg · تا ۱ گیگابایت</span>
+            <strong>فایل صوتی یا ویدئویی را بکش و رها کن، یا کلیک کن</strong>
+            <span>WAV مستقیم · MP3 / M4A / FLAC و ویدئو (MP4 / MKV / MOV / WEBM / AVI) با ffmpeg · تا ۲ گیگابایت</span>
+          </div>
+
+          <div class="studio-tools" id="studio-tools" hidden>
+            <div class="studio-tools-head">
+              <span id="studio-tools-status">ffmpeg بررسی می‌شود…</span>
+              <button type="button" class="btn ghost small" id="studio-tools-install" hidden>نصب ffmpeg</button>
+            </div>
+            <div class="progress" id="studio-tools-progress" hidden><i id="studio-tools-progress-bar"></i></div>
+            <div class="hint" id="studio-tools-hint"></div>
           </div>
 
           <div class="studio-upload" id="studio-upload" hidden>
@@ -173,7 +182,7 @@
           </div>
 
           <div class="studio-run" id="studio-run" hidden>
-            <div class="progress indeterminate"><i></i></div>
+            <div class="progress" id="studio-run-progress"><i id="studio-run-bar"></i></div>
             <span id="studio-run-text">در حال رونویسی… بسته به طول فایل چند دقیقه طول می‌کشد.</span>
             <button type="button" class="btn ghost small" id="studio-cancel">لغو (Esc)</button>
           </div>
@@ -197,27 +206,121 @@
             <h3 id="studio-editor-name">—</h3>
             <span class="muted" id="studio-editor-meta"></span>
           </div>
-          <audio id="studio-audio" controls preload="metadata"></audio>
+          <div class="studio-media">
+            <video id="studio-video" controls preload="metadata" playsinline hidden></video>
+            <audio id="studio-audio" controls preload="metadata"></audio>
+          </div>
         </div>
         <div class="editor-toolbar">
           <span class="muted" id="studio-count"></span>
           <div class="toolbar-spacer"></div>
           <button type="button" class="btn ghost small" id="studio-again">رونویسی دوباره</button>
-          <button type="button" class="btn ghost small" id="studio-translate">ترجمه</button>
           <button type="button" class="btn ghost small" id="studio-copy">کپی متن</button>
           <button type="button" class="btn ghost small" id="studio-toggle-plain">متن یکجا</button>
           <select id="studio-format" class="compact" aria-label="قالب ذخیره">
             <option value="txt">TXT</option>
             <option value="srt">SRT</option>
+            <option value="vtt">VTT</option>
             <option value="json">JSON</option>
+          </select>
+          <select id="studio-save-lang" class="compact" aria-label="زبان ذخیره">
+            <option value="text">متن اصلی</option>
+            <option value="translation">ترجمه</option>
           </select>
           <button type="button" class="btn primary small" id="studio-save">ذخیره…</button>
         </div>
-        <div id="studio-segments" class="segments"></div>
-        <div id="studio-plain" class="studio-plain" hidden>
-          <textarea id="studio-plain-text" dir="rtl" readonly spellcheck="false"></textarea>
-          <div class="hint">متن کامل برای مرور و کپی؛ ویرایش هر قطعه در فهرست بالا انجام می‌شود تا زمان‌ها و SRT درست بمانند.</div>
+
+        <div class="studio-tabs" role="tablist">
+          <button type="button" class="studio-tab active" data-studio-tab="text" role="tab">متن اصلی</button>
+          <button type="button" class="studio-tab" data-studio-tab="translation" role="tab">ترجمه</button>
+          <button type="button" class="studio-tab" data-studio-tab="dubbing" role="tab">دوبله</button>
+          <button type="button" class="studio-tab" data-studio-tab="outputs" role="tab">خروجی‌ها</button>
         </div>
+
+        <div class="studio-pane" id="studio-pane-text">
+          <div id="studio-segments" class="segments"></div>
+          <div id="studio-plain" class="studio-plain" hidden>
+            <textarea id="studio-plain-text" dir="rtl" readonly spellcheck="false"></textarea>
+            <div class="hint">متن کامل برای مرور و کپی؛ ویرایش هر قطعه در فهرست بالا انجام می‌شود تا زمان‌ها و SRT درست بمانند.</div>
+          </div>
+        </div>
+
+        <div class="studio-pane" id="studio-pane-translation" hidden>
+          <div class="studio-pane-toolbar">
+            <label class="small-field">
+              <span>زبان مقصد</span>
+              <select id="studio-target"></select>
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="studio-retranslate">
+              <span>ترجمهٔ دوبارهٔ همه</span>
+            </label>
+            <button type="button" class="btn primary small" id="studio-translate-run">ترجمه</button>
+            <span class="muted small" id="studio-translate-status"></span>
+          </div>
+          <div class="hint">ترجمه با provider تنظیم‌شده در صفحهٔ «ترجمه» انجام می‌شود؛ هر قطعه را می‌توانی دستی ویرایش کنی.</div>
+          <div class="progress" id="studio-translate-progress" hidden><i id="studio-translate-bar"></i></div>
+          <div id="studio-translations" class="segments translation-list"></div>
+        </div>
+
+        <div class="studio-pane" id="studio-pane-dubbing" hidden>
+          <div class="studio-pane-toolbar">
+            <label class="small-field">
+              <span>موتور</span>
+              <select id="studio-tts-engine"></select>
+            </label>
+            <label class="small-field">
+              <span>صدا</span>
+              <select id="studio-tts-voice"></select>
+            </label>
+            <label class="small-field">
+              <span>حالت</span>
+              <select id="studio-dub-mode">
+                <option value="replace">جایگزینی کامل صدا</option>
+                <option value="duck">میکس با صدای اصلی</option>
+              </select>
+            </label>
+            <label class="small-field">
+              <span>صدای اصلی ٪</span>
+              <input type="number" id="studio-duck" min="0" max="60" step="5" value="15" class="numeric">
+            </label>
+            <label class="check-row">
+              <input type="checkbox" id="studio-fit" checked>
+              <span>تنظیم خودکار سرعت</span>
+            </label>
+            <button type="button" class="btn primary small" id="studio-dub-run">ساخت دوبله</button>
+          </div>
+          <div class="hint">دوبله روی متن ترجمه انجام می‌شود (اگر ترجمه باشد) و در غیر این صورت روی متن اصلی. فعلاً فارسی و انگلیسی؛ قطعه‌های بلندتر از زمانشان تا ۱٫۳۵ برابر تندتر خوانده می‌شوند.</div>
+          <div id="studio-speaker-voices" class="studio-speaker-voices" hidden></div>
+          <div class="progress" id="studio-dub-progress" hidden><i id="studio-dub-bar"></i></div>
+          <p class="hint" id="studio-dub-status"></p>
+          <div id="studio-dub-result" class="studio-dub-result" hidden>
+            <div class="dub-result-row">
+              <span class="dub-result-label">صدای دوبله</span>
+              <audio id="studio-dub-audio" controls preload="metadata"></audio>
+            </div>
+            <div class="dub-result-row" id="studio-dub-video-row" hidden>
+              <span class="dub-result-label">ویدئوی دوبله‌شده</span>
+              <video id="studio-dub-video" controls preload="metadata" playsinline></video>
+            </div>
+            <div class="muted small" id="studio-dub-meta"></div>
+          </div>
+        </div>
+
+        <div class="studio-pane" id="studio-pane-outputs" hidden>
+          <p class="hint">همهٔ خروجی‌های آماده در یک پوشه ذخیره می‌شوند: متن و زیرنویس اصلی (TXT/SRT/VTT/JSON)، ترجمه (در صورت وجود) و صدای دوبله WAV/MP3 و ویدئوی <span dir="ltr">dubbed.mp4</span>.</p>
+          <ul class="studio-output-summary" id="studio-output-summary"></ul>
+          <div class="studio-pane-toolbar">
+            <button type="button" class="btn primary small" id="studio-export-default">خروجی به پوشهٔ پیش‌فرض</button>
+            <button type="button" class="btn ghost small" id="studio-export-pick">ذخیره در…</button>
+            <button type="button" class="btn ghost small" id="studio-export-open" hidden>باز کردن پوشه</button>
+          </div>
+          <div class="status-line" id="studio-export-status"></div>
+          <ul class="studio-export-list" id="studio-export-list"></ul>
+          <p class="hint">پوشهٔ پیش‌فرض: <span dir="ltr">%APPDATA%\typi3t\studio\exports</span> — نام فایل‌ها از نام فایل ورودی ساخته می‌شود.</p>
+        </div>
+
+        <div id="studio-voice-preview" hidden></div>
         <div class="status-line" id="studio-save-status"></div>
       </div>
     </section>

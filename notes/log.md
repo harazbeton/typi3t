@@ -1050,3 +1050,68 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 
 - [ ] بیلد/نصب‌کنندهٔ جدید با منطق retry.
 - [ ] تست دستی کاربر: ترجمه با مدل lite و افزودن fallback (مثلاً 3.8-flash).
+
+---
+
+## استودیوی حرفه‌ای: ویدئو، ترجمهٔ زمان‌دار، دوبله و خروجی‌ها
+
+### انجام‌شده
+
+- **ورودی صوت + ویدئو:** آپلود stream تا ۲ گیگابایت؛ WAV مستقیم، بقیه با ffmpeg
+  به WAV 16kHz مونو. فایل اصلی ویدئو در `media` نگه داشته می‌شود و از
+  `/api/studio/source` با پشتیبانی `Range` (برای seek) سرو می‌شود؛ رونویسی از
+  WAV ساخته‌شده انجام می‌شود.
+- **مدیر ffmpeg (`webui/tools.py`):** تشخیص ffmpeg سیستمی/PATH، override با
+  `TYPI3T_FFMPEG` و `TYPI3T_TOOLS_DIR`، دانلود ادامه‌پذیر `.part` از URL و
+  SHA-256 پین‌شده (ffmpeg 9.1 essentials از GyanD، 119467219 بایت)، استخراج
+  فقط `bin/ffmpeg.exe` + `LICENSE.txt`، `manifest.json`، درصد/پیام و لغو
+  نشدنی. API: `GET /api/tools`، `GET /api/tools/job`، `POST /api/tools/install`
+  (اگر ffmpeg موجود باشد 400).
+- **رونویسی زمان‌دار:** `--timestamps --silence 0.45 --max-segment 10` یا
+  `--diarize --speakers`؛ تایم‌استمپ سطح قطعه (Shenava word-level نمی‌دهد).
+- **ترجمهٔ استودیو:** `translate_lines` با دسته‌های شماره‌دار `[n]` (۲۰ قطعه /
+  ۶۰۰۰ نویسه) و fallback تک‌تک اگر شماره‌گذاری پاسخ خراب باشد؛ هر قطعه ترجمهٔ
+  خودش را در `segments[i].translation` می‌گیرد. endpoint:
+  `POST /api/studio/translate` (target/force/segments) + ذخیرهٔ target در
+  `translate.json`.
+- **دوبله (`webui/dubbing.py` + `studio._run_dub`):**
+  - TTS هر قطعه با `engine`/`voice`؛ نقشهٔ گوینده→صدا.
+  - حالت `replace` یا `duck` (میکس با صدای اصلی، ۰–۶۰٪، پیش‌فرض ۱۵٪).
+  - `fit` سرعت را برای قطعهٔ بلندتر از بازه تا ۱٫۳۵ برابر می‌برد (کف ۱٫۰).
+  - میکس numpy روی تایم‌لاین ۴۴٫۱kHz استریو، فید کوتاه، نرمال‌سازی peak 0.98.
+  - خروجی WAV + MP3 (libmp3lame 192k) و برای ویدئو `dubbed.mp4` با
+    `-c:v copy` و در صورت شکست انکود libx264 veryfast/crf22 + AAC.
+  - زبان دوبلهٔ فاز اول: `fa`, `en`.
+- **خروجی‌ها:** `export_all` → `<stem>.txt/.srt/.vtt/.json` و
+  `<stem>.translated.*` و `<stem>.dub.wav/.dub.mp3/.dubbed.mp4` در
+  `%APPDATA%\typi3t\studio\exports\<jobId>` یا پوشهٔ انتخابی؛
+  `POST /api/studio/export` با `pick`/`folder`. ذخیرهٔ تک‌فایل هم `lang`
+  (متن/ترجمه) و VTT را پشتیبانی می‌کند.
+- **UI:** بازنویسی بخش استودیو در `index.html`/`app.js`/`app.css`: پنل ابزار
+  ffmpeg، پلیر ویدئو/صوت، تب‌های متن/ترجمه/دوبله/خروجی، ویرایش ترجمه، انتخاب
+  موتور/صدا، میکس/duck، هم‌زمانی، نقشهٔ گوینده→صدا با پیش‌نمایش، نتیجهٔ دوبله
+  (صوت + ویدئو) و لیست خروجی‌ها با «باز کردن پوشه».
+- **پایداری:** ترجمهٔ جدید، دوبلهٔ قبلی را باطل می‌کند (`_clear_outputs`)؛
+  `_open_folder` کلید `exports` و `exports:<id>` را فقط با شناسهٔ hex-12
+  می‌پذیرد (بدون path traversal).
+- **بسته‌بندی:** `typi3t.spec` حالا `dubbing`, `studio`, `tools`, `translate`,
+  `tts` و `numpy` را در hiddenimports دارد.
+
+### تأیید
+
+- **۴۴۷ تست پاس** (۳ skip) با `python -m unittest discover -s tests`؛
+  ۱۷ تست جدید در `tests/test_studio_pro.py`: ترجمهٔ دسته‌ای/fallback،
+  fit/mix/duck/wav، worker ترجمه و دوبله (TTS mock)، `export_all`، endpointهای
+  ترجمه/خروجی/save VTT/tools/source با Range و رد path traversal.
+- **تست واقعی روی ویدئوی ۴ ثانیه‌ای** (ساخته‌شده با ffmpeg نصب‌شده):
+  `finish_upload` → kind=video، duration=4.0، WAV 16k ساخته شد؛ دوبله با دو
+  صدای SAPI (David/Zira) در حالت duck → WAV (~۴.۰۸s)، MP3 (~۹۷KB) و MP4
+  (~۱۱۱KB)؛ ffprobe: `h264` + `aac`.
+- `node --check app.js` و `py_compile` پاس.
+
+### باقی‌مانده
+
+- [ ] بیلد و نصب‌کنندهٔ جدید (بعد از تست دستی UI توسط کاربر).
+- [ ] تست دستی کاربر: ویدئوی واقعی، تفکیک گوینده، ترجمه با Gemini و دوبله.
+- [ ] فاز بعد: زیرنویس سوخته (burn-in) و زبان‌های دوبلهٔ بیشتر.
+

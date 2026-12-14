@@ -885,6 +885,119 @@ def translate_text(
     }
 
 
+def _line_instruction(settings: TranslateSettings) -> str:
+    if settings.source == "auto":
+        return "Detect the language of every segment and translate it into %s." % (
+            LANGUAGE_NAMES[settings.target]
+        )
+    return "Translate every segment from %s into %s." % (
+        LANGUAGE_NAMES[settings.source],
+        LANGUAGE_NAMES[settings.target],
+    )
+
+
+def _parse_numbered(raw: str, expected: int) -> list[str]:
+    """Read ``[n] text`` replies (brackets optional) into a fixed-size list."""
+    found: dict[int, str] = {}
+    for line in (raw or "").splitlines():
+        match = re.match(r"^\s*\[?(\d{1,4})\]?[.):\-]?\s+(.*\S)\s*$", line)
+        if not match:
+            continue
+        number = int(match.group(1))
+        text = match.group(2).strip()
+        if 1 <= number <= expected and text:
+            found[number] = text
+    return [found.get(index + 1, "") for index in range(expected)]
+
+
+def translate_lines(
+    lines: list[str],
+    settings: TranslateSettings,
+    store=None,
+    api_key: str = "",
+    batch_size: int = 20,
+    max_batch_chars: int = 6000,
+    on_progress=None,
+) -> list[str]:
+    """Translate numbered subtitle lines, keeping the input order and count.
+
+    Segments go out in small numbered batches (fewer requests, cheaper) and a
+    missing or reordered line is retried on its own instead of shifting every
+    timestamp that follows.
+    """
+    cleaned = [str(line or "").strip() for line in lines]
+    if not cleaned:
+        return []
+    for line in cleaned:
+        if len(line) > MAX_CHUNK_CHARS:
+            raise TranslateError(
+                "یک قطعه برای ترجمه بلندتر از حد مجاز است؛ آن را کوتاه‌تر کن."
+            )
+    results = [""] * len(cleaned)
+    system = (
+        "You are a precise subtitle translator. %s "
+        "The input is a numbered list of subtitle segments. Translate every "
+        "segment and keep the same numbers. Return exactly one line per segment "
+        "in the format [n] translation. Do not merge, split, reorder or add "
+        "any explanation or quotes."
+        % _line_instruction(settings)
+    )
+    single_system = (
+        "You are a precise translator. %s Return only the translated text, "
+        "without quotes or explanations." % _line_instruction(settings)
+    )
+
+    size = max(1, int(batch_size))
+    index = 0
+    while index < len(cleaned):
+        batch: list[int] = []
+        chars = 0
+        while index < len(cleaned) and len(batch) < size:
+            length = len(cleaned[index])
+            if batch and chars + length > max_batch_chars:
+                break
+            batch.append(index)
+            chars += length + 8
+            index += 1
+        numbered = "\n".join(
+            "[%d] %s" % (offset + 1, cleaned[line_index])
+            for offset, line_index in enumerate(batch)
+        )
+        raw = complete_with_fallback(
+            system,
+            numbered,
+            settings,
+            store,
+            api_key,
+            action="ترجمه",
+            temperature=0.1,
+        )
+        parsed = _parse_numbered(raw, len(batch))
+        for position, line_index in enumerate(batch):
+            text = parsed[position]
+            if not text:
+                text = complete_with_fallback(
+                    single_system,
+                    cleaned[line_index],
+                    settings,
+                    store,
+                    api_key,
+                    action="ترجمه",
+                    temperature=0.1,
+                ).strip()
+            if not text:
+                raise TranslateError(
+                    "ترجمهٔ قطعهٔ %d خالی برگشت." % (line_index + 1)
+                )
+            results[line_index] = text
+        if on_progress is not None:
+            try:
+                on_progress(min(index, len(cleaned)), len(cleaned))
+            except Exception:  # noqa: BLE001 - progress must not break translation
+                pass
+    return results
+
+
 def probe_provider(settings: TranslateSettings, api_key: str = "") -> dict:
     """Check that the endpoint answers ``/models`` with the current key."""
     if settings.provider in KEY_PROVIDERS and not api_key:

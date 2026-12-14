@@ -4,7 +4,7 @@
 
   const PAGE_META = {
     home: { title: "دیکته", sub: "دیکتهٔ فارسی آفلاین، در محل نشانگر" },
-    studio: { title: "استودیو", sub: "فایل صوتی → متن ویرایش‌شده" },
+    studio: { title: "استودیو", sub: "صوت/ویدئو → متن، ترجمه و دوبله" },
     translate: { title: "ترجمه", sub: "متنی و شنیداری، با provider قابل انتخاب" },
     models: { title: "مدل‌ها", sub: "وضعیت فایل‌های محلی و مسیرها" },
     settings: { title: "تنظیمات", sub: "موتور، دیکته، صدا و دیکشنری" },
@@ -43,6 +43,20 @@
       pollTimer: null,
       history: [],
       plain: false,
+      tab: "text",
+      engines: [],
+      voicesLoaded: false,
+      settingsLoaded: false,
+      languages: [],
+      defaultEngine: "sapi",
+      defaultVoice: "",
+      defaultTarget: "fa",
+      speakerVoices: {},
+      stage: "",
+      tools: null,
+      toolsTimer: null,
+      exportFolder: "",
+      lastExport: null,
     },
     translate: {
       settings: null,
@@ -194,11 +208,18 @@
     window.scrollTo(0, 0);
     if (page === "models") refreshModels();
     if (page === "home") loadHistory();
-    if (page === "studio") loadStudioHistory();
+    if (page === "studio") {
+      loadStudioHistory();
+      loadStudioSettings();
+      loadStudioVoices();
+      loadStudioTools();
+    }
     if (page === "translate") loadTranslate();
     if (page !== "studio") {
       const audio = $("#studio-audio");
       if (audio) audio.pause();
+      const video = $("#studio-video");
+      if (video && !video.paused) video.pause();
     }
     if (page !== "translate") {
       const audio = $("#translate-audio");
@@ -1003,13 +1024,24 @@
   }
 
   // ── studio ─────────────────────────────────────────────────
-  const STUDIO_EXTENSIONS = ["wav", "mp3", "m4a", "ogg", "flac", "webm"];
+  const STUDIO_EXTENSIONS = [
+    "wav", "mp3", "m4a", "ogg", "flac", "aac", "wma", "opus",
+    "mp4", "mkv", "mov", "webm", "avi", "m4v", "ts",
+  ];
   const STUDIO_STATUS = {
     uploaded: "آپلود شد",
-    running: "در حال رونویسی",
+    running: "در حال کار",
     done: "آماده",
     error: "خطا",
     cancelled: "لغو شد",
+  };
+  const STUDIO_STAGE_LABELS = {
+    convert: "در حال تبدیل فایل…",
+    transcribe: "در حال رونویسی…",
+    translate: "در حال ترجمه…",
+    tts: "در حال ساخت صدا…",
+    mix: "در حال میکس صدا…",
+    export: "در حال ساخت خروجی…",
   };
 
   function formatClock(seconds) {
@@ -1049,6 +1081,13 @@
       .join("\n");
   }
 
+  function studioTranslationText() {
+    return $$("#studio-translations .seg-translation")
+      .map((node) => node.value.trim())
+      .filter(Boolean)
+      .join("\n");
+  }
+
   function updateStudioCount() {
     const text = $$("#studio-segments .seg-text")
       .map((node) => node.value.trim())
@@ -1064,12 +1103,65 @@
     }
   }
 
-  function studioShowRun(running) {
+  function studioTab(name) {
+    state.studio.tab = name;
+    $$(".studio-tab").forEach((node) => {
+      node.classList.toggle("active", node.dataset.studioTab === name);
+    });
+    ["text", "translation", "dubbing", "outputs"].forEach((key) => {
+      const pane = $("#studio-pane-" + key);
+      if (pane) pane.hidden = key !== name;
+    });
+    if (name === "translation") ensureStudioTargets();
+    if (name === "dubbing") {
+      loadStudioVoices();
+      renderStudioSpeakers(state.studio.job);
+    }
+  }
+
+  function studioMedia() {
+    const video = $("#studio-video");
+    if (video && !video.hidden) return video;
+    return $("#studio-audio");
+  }
+
+  function studioSeek(seconds) {
+    const media = studioMedia();
+    if (!media) return;
+    const target = Math.max(0, Number(seconds) - 0.05 || 0);
+    try {
+      media.currentTime = target;
+    } catch (error) {
+      /* metadata may not be ready yet */
+    }
+    media.play().catch(() => {});
+  }
+
+  function studioStageIcon(stage) {
+    return STUDIO_STAGE_LABELS[stage] || "در حال کار…";
+  }
+
+  function studioShowRun(running, job) {
     $("#studio-run").hidden = !running;
     if (running) $("#studio-options").hidden = true;
+    const progress = $("#studio-run-progress");
+    const bar = $("#studio-run-bar");
+    if (!progress || !bar) return;
+    if (running) {
+      const percent = Math.max(0, Math.min(100, Number(job && job.progress) || 0));
+      const label = studioStageIcon(job && job.stage);
+      $("#studio-run-text").textContent =
+        label + ((job && job.message) ? " " + job.message : "");
+      progress.classList.toggle("indeterminate", percent <= 0);
+      bar.style.width = percent > 0 ? percent + "%" : "38%";
+    } else {
+      progress.classList.remove("indeterminate");
+      bar.style.width = "0";
+    }
   }
 
   function studioUseJob(job) {
+    const previous = state.studio.job;
     state.studio.job = job;
     $("#studio-drop").hidden = true;
     $("#studio-upload").hidden = false;
@@ -1080,26 +1172,106 @@
     $("#studio-progress-bar").style.width = "100%";
     setStatus(
       "#studio-upload-status",
-      job.duration ? "فایل آماده است · " + formatClock(job.duration) : "فایل آماده است.",
+      job.duration
+        ? "فایل آماده است · " + formatClock(job.duration) +
+          (job.kind === "video" ? " · ویدئو" : "")
+        : "فایل آماده است.",
       "ok"
     );
 
     const running = job.status === "running";
-    const done = job.status === "done";
-    studioShowRun(running);
-    $("#studio-options").hidden = running || done;
-    $("#studio-editor").hidden = !done;
-    if (!running && !done) {
-      setStatus(
-        "#studio-status",
-        job.error || (job.status === "cancelled" ? "لغو شد." : ""),
-        job.status === "error" ? "bad" : job.status === "cancelled" ? "warn" : ""
-      );
-    } else if (running) {
+    const segments = job.segments || [];
+    const hasSegments = segments.length > 0;
+    studioShowRun(running, job);
+    $("#studio-options").hidden = running || hasSegments;
+    $("#studio-editor").hidden = !hasSegments;
+    if (running) {
+      state.studio.running = true;
+      if (job.stage) state.studio.stage = job.stage;
+      updateStudioStageProgress(job);
       setStatus("#studio-status", "", "");
+      if (!previous || previous.id !== job.id || !hasSegments) {
+        if (hasSegments) renderStudioEditor(job);
+      } else {
+        updateStudioHeader(job);
+      }
+    } else {
+      state.studio.running = false;
+      hideStudioStageProgress();
+      if (hasSegments) renderStudioEditor(job);
+      const stage = state.studio.stage;
+      if (stage === "translate") {
+        setStatus(
+          "#studio-translate-status",
+          job.status === "done"
+            ? "ترجمه کامل شد."
+            : job.error || (job.status === "cancelled" ? "لغو شد." : ""),
+          job.status === "done" ? "ok" : job.status === "error" ? "bad" : "warn"
+        );
+      } else if (stage === "tts" || stage === "mix" || stage === "export") {
+        setStatus(
+          "#studio-dub-status",
+          job.status === "done"
+            ? "دوبله آماده است."
+            : job.error || (job.status === "cancelled" ? "لغو شد." : ""),
+          job.status === "done" ? "ok" : job.status === "error" ? "bad" : "warn"
+        );
+      }
+      if (!hasSegments) {
+        setStatus(
+          "#studio-status",
+          job.error ||
+            (job.status === "cancelled" ? "لغو شد." : ""),
+          job.status === "error" ? "bad" : job.status === "cancelled" ? "warn" : ""
+        );
+      } else {
+        setStatus("#studio-status", "", "");
+      }
     }
-    if (done) renderStudioEditor(job);
     renderStudioHistory();
+  }
+
+  function updateStudioStageProgress(job) {
+    const stage = job.stage || "";
+    const percent = Math.max(0, Math.min(100, Number(job.progress) || 0));
+    const message = job.message || studioStageIcon(stage);
+    const translate = $("#studio-translate-progress");
+    const translateBar = $("#studio-translate-bar");
+    const dub = $("#studio-dub-progress");
+    const dubBar = $("#studio-dub-bar");
+    if (stage === "translate") {
+      if (translate) translate.hidden = false;
+      if (translateBar) translateBar.style.width = percent + "%";
+      setStatus("#studio-translate-status", message, "");
+      if (dub) dub.hidden = true;
+    } else if (stage === "tts" || stage === "mix" || stage === "export") {
+      if (dub) dub.hidden = false;
+      if (dubBar) dubBar.style.width = percent + "%";
+      setStatus("#studio-dub-status", message, "");
+      if (translate) translate.hidden = true;
+    }
+  }
+
+  function hideStudioStageProgress() {
+    const translate = $("#studio-translate-progress");
+    const dub = $("#studio-dub-progress");
+    if (translate) translate.hidden = true;
+    if (dub) dub.hidden = true;
+  }
+
+  function updateStudioHeader(job) {
+    const meta = [formatClock(job.duration)];
+    const segments = job.segments || [];
+    meta.push(faNumber(segments.length) + " قطعه");
+    if (job.kind === "video") meta.push("ویدئو");
+    if (job.diarize) meta.push("تفکیک گوینده");
+    const translated = segments.filter(
+      (segment) => String(segment.translation || "").trim()
+    ).length;
+    if (translated) meta.push("ترجمه " + faNumber(translated));
+    if (job.dub && job.dub.ready) meta.push("دوبله آماده");
+    $("#studio-editor-name").textContent = job.name || "—";
+    $("#studio-editor-meta").textContent = meta.join(" · ");
   }
 
   function studioReset(keepHistory) {
@@ -1108,12 +1280,22 @@
     state.studio.running = false;
     state.studio.uploading = false;
     state.studio.plain = false;
-    const audio = $("#studio-audio");
-    if (audio) {
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-    }
+    state.studio.stage = "";
+    state.studio.speakerVoices = {};
+    state.studio.lastExport = null;
+    ["#studio-audio", "#studio-video", "#studio-dub-audio", "#studio-dub-video"].forEach(
+      (selector) => {
+        const media = $(selector);
+        if (!media) return;
+        media.pause();
+        media.removeAttribute("src");
+        try {
+          media.load();
+        } catch (error) {
+          /* nothing to reset */
+        }
+      }
+    );
     $("#studio-drop").hidden = false;
     $("#studio-upload").hidden = true;
     $("#studio-options").hidden = true;
@@ -1122,9 +1304,20 @@
     $("#studio-file").value = "";
     $("#studio-progress").classList.remove("indeterminate");
     $("#studio-progress-bar").style.width = "0";
+    $("#studio-editor-name").textContent = "—";
+    $("#studio-editor-meta").textContent = "";
+    const list = $("#studio-export-list");
+    if (list) list.innerHTML = "";
+    const open = $("#studio-export-open");
+    if (open) open.hidden = true;
     setStatus("#studio-upload-status", "", "");
     setStatus("#studio-status", "", "");
     setStatus("#studio-save-status", "", "");
+    setStatus("#studio-export-status", "", "");
+    setStatus("#studio-translate-status", "", "");
+    setStatus("#studio-dub-status", "", "");
+    hideStudioStageProgress();
+    studioTab("text");
     if (!keepHistory) renderStudioHistory();
   }
 
@@ -1133,11 +1326,11 @@
     if (state.studio.uploading) return;
     const extension = (String(file.name).split(".").pop() || "").toLowerCase();
     if (STUDIO_EXTENSIONS.indexOf(extension) < 0) {
-      toast("این پسوند پشتیبانی نمی‌شود؛ WAV یا MP3/M4A/FLAC بده.", "warn");
+      toast("این پسوند پشتیبانی نمی‌شود؛ صوت یا ویدئوی رایج بده.", "warn");
       return;
     }
-    if (file.size > 1024 * 1024 * 1024) {
-      toast("حجم فایل بیشتر از ۱ گیگابایت است.", "warn");
+    if (file.size > 2 * 1024 * 1024 * 1024) {
+      toast("حجم فایل بیشتر از ۲ گیگابایت است.", "warn");
       return;
     }
     studioReset(true);
@@ -1190,6 +1383,7 @@
       }
       studioUseJob(data.job);
       loadStudioHistory();
+      loadStudioTools();
       $("#studio-start").focus();
     };
     request.send(file);
@@ -1208,7 +1402,9 @@
           speakers: diarize ? Number($("#studio-speakers").value) : -1,
         },
       });
+      state.studio.stage = "transcribe";
       studioUseJob(data.job);
+      studioTab("text");
       studioPoll();
       loadStudioHistory();
     } catch (error) {
@@ -1231,11 +1427,6 @@
     if (!job) return;
     const identifier = job.id;
     state.studio.running = true;
-    studioShowRun(true);
-    $("#studio-run-text").textContent =
-      "در حال رونویسی… " +
-      (job.diarize ? "با تفکیک گوینده. " : "") +
-      "بسته به طول فایل چند دقیقه طول می‌کشد.";
 
     const tick = async () => {
       if (!state.studio.job || state.studio.job.id !== identifier) return;
@@ -1247,6 +1438,10 @@
         return;
       }
       if (!state.studio.job || state.studio.job.id !== identifier) return;
+      if (latest.status === "running" && latest.stage) {
+        state.studio.stage = latest.stage;
+      }
+      const stage = state.studio.stage;
       studioUseJob(latest);
       if (latest.status === "running") {
         state.studio.pollTimer = setTimeout(tick, 900);
@@ -1255,11 +1450,20 @@
       state.studio.running = false;
       loadStudioHistory();
       if (latest.status === "done") {
-        toast("رونویسی آماده شد؛ متن را ویرایش و ذخیره کن.", "success", 6000);
+        if (stage === "translate") {
+          studioTab("translation");
+          toast("ترجمهٔ استودیو آماده شد؛ می‌توانی ویرایش کنی.", "success", 6000);
+        } else if (stage === "tts" || stage === "mix" || stage === "export") {
+          studioTab("dubbing");
+          toast("دوبله آماده شد.", "success", 6000);
+        } else {
+          studioTab("text");
+          toast("رونویسی آماده شد؛ متن را ویرایش و ذخیره کن.", "success", 6000);
+        }
       } else if (latest.status === "cancelled") {
-        toast("رونویسی لغو شد.", "warn");
+        toast("کار لغو شد.", "warn");
       } else {
-        toast("رونویسی ناموفق: " + (latest.error || "خطای نامشخص"), "error", 9000);
+        toast("ناموفق: " + (latest.error || "خطای نامشخص"), "error", 9000);
       }
     };
     state.studio.pollTimer = setTimeout(tick, 500);
@@ -1277,18 +1481,34 @@
   }
 
   function renderStudioEditor(job) {
-    $("#studio-editor-name").textContent = job.name || "—";
-    const meta = [formatClock(job.duration)];
-    meta.push(faNumber((job.segments || []).length) + " قطعه");
-    if (job.diarize) meta.push("تفکیک گوینده");
-    $("#studio-editor-meta").textContent = meta.join(" · ");
-
+    updateStudioHeader(job);
     const audio = $("#studio-audio");
-    const source = "/api/studio/audio?id=" + encodeURIComponent(job.id);
-    if (audio.getAttribute("src") !== source) {
-      audio.src = source;
+    const video = $("#studio-video");
+    const isVideo = job.kind === "video" && job.has_source;
+    if (video) {
+      video.hidden = !isVideo;
+      if (isVideo) {
+        const source = "/api/studio/source?id=" + encodeURIComponent(job.id);
+        if (video.getAttribute("src") !== source) video.src = source;
+      } else {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      }
+      video.ontimeupdate = () => highlightStudioSegment(video.currentTime);
     }
-    audio.ontimeupdate = () => highlightStudioSegment(audio.currentTime);
+    if (audio) {
+      audio.hidden = isVideo;
+      if (!isVideo) {
+        const source = "/api/studio/audio?id=" + encodeURIComponent(job.id);
+        if (audio.getAttribute("src") !== source) audio.src = source;
+      } else {
+        audio.pause();
+        audio.removeAttribute("src");
+        audio.load();
+      }
+      audio.ontimeupdate = () => highlightStudioSegment(audio.currentTime);
+    }
 
     const box = $("#studio-segments");
     box.innerHTML = (job.segments || [])
@@ -1325,6 +1545,619 @@
     $("#studio-plain").hidden = !state.studio.plain;
     $("#studio-plain-text").value = studioText();
     updateStudioCount();
+    renderStudioTranslations(job);
+    renderStudioEngines();
+    renderStudioDub(job);
+    renderStudioSpeakers(job);
+    renderStudioExports(job);
+  }
+
+  function renderStudioTranslations(job) {
+    const box = $("#studio-translations");
+    if (!box) return;
+    const segments = job.segments || [];
+    if (!segments.length) {
+      box.innerHTML = '<div class="empty">اول متن را رونویسی کن.</div>';
+      return;
+    }
+    box.innerHTML = segments
+      .map((segment, index) => {
+        const speaker = segment.speaker
+          ? '<span class="speaker-chip">گوینده ' + faNumber(segment.speaker) + "</span>"
+          : '<span class="speaker-chip none">—</span>';
+        return (
+          '<div class="segment translation-row" data-index="' +
+          index +
+          '">' +
+          '<button type="button" class="seg-time" data-seek="' +
+          segment.start +
+          '">' +
+          formatClock(segment.start) +
+          " → " +
+          formatClock(segment.end) +
+          "</button>" +
+          speaker +
+          '<div class="translation-body">' +
+          '<div class="translation-source" dir="auto">' +
+          escapeHtml(segment.text || "") +
+          "</div>" +
+          '<textarea class="seg-text seg-translation" rows="1" dir="auto" spellcheck="false" placeholder="ترجمه نشده…">' +
+          escapeHtml(segment.translation || "") +
+          "</textarea></div></div>"
+        );
+      })
+      .join("");
+    $$("#studio-translations .seg-translation").forEach((node) => {
+      autoGrow(node);
+      node.addEventListener("input", () => autoGrow(node));
+    });
+    if (job.target) {
+      ensureStudioTargets();
+      const select = $("#studio-target");
+      if (select && Array.from(select.options).some((item) => item.value === job.target)) {
+        select.value = job.target;
+      }
+    }
+  }
+
+  function renderStudioEngines() {
+    const select = $("#studio-tts-engine");
+    if (!select) return;
+    const engines = state.studio.engines || [];
+    if (!engines.length) {
+      if (!select.options.length) {
+        select.innerHTML = '<option value="sapi">صدای ویندوز (SAPI)</option>';
+      }
+      renderStudioVoices();
+      return;
+    }
+    const current = select.value || state.studio.defaultEngine || "sapi";
+    select.innerHTML = engines
+      .map(
+        (item) =>
+          '<option value="' +
+          escapeAttr(item.code) +
+          '">' +
+          escapeHtml(item.label) +
+          (item.available ? "" : " (نصب نشده)") +
+          "</option>"
+      )
+      .join("");
+    select.value = engines.some((item) => item.code === current)
+      ? current
+      : (engines[0] && engines[0].code) || "sapi";
+    renderStudioVoices();
+  }
+
+  function currentStudioEngine() {
+    const code = ($("#studio-tts-engine") || {}).value || "sapi";
+    return (
+      (state.studio.engines || []).find((item) => item.code === code) || null
+    );
+  }
+
+  function renderStudioVoices(preferred) {
+    const select = $("#studio-tts-voice");
+    if (!select) return;
+    const engine = currentStudioEngine();
+    const options = engine ? ttsVoiceOptions(engine) : [];
+    const current =
+      preferred !== undefined
+        ? preferred
+        : state.studio.defaultVoice || select.value;
+    select.innerHTML =
+      '<option value="">پیش‌فرض موتور</option>' +
+      options
+        .map(
+          (item) =>
+            '<option value="' +
+            escapeAttr(item.code) +
+            '">' +
+            escapeHtml(item.label || item.code) +
+            "</option>"
+        )
+        .join("");
+    select.value = options.some((item) => item.code === current) ? current : "";
+  }
+
+  function renderStudioDub(job) {
+    const dub = (job && job.dub) || {};
+    const options = (job && job.options) || {};
+    if (options.engine) {
+      state.studio.defaultEngine = options.engine;
+      const engineSelect = $("#studio-tts-engine");
+      if (engineSelect && state.studio.engines && state.studio.engines.some((item) => item.code === options.engine)) {
+        engineSelect.value = options.engine;
+      }
+      renderStudioEngines();
+    }
+    if (options.voice !== undefined) {
+      state.studio.defaultVoice = options.voice || "";
+    }
+    renderStudioVoices(state.studio.defaultVoice || "");
+    if (options.mode) $("#studio-dub-mode").value = options.mode;
+    if (options.duck !== undefined) {
+      $("#studio-duck").value = Math.round(Number(options.duck) * 100);
+    }
+    $("#studio-fit").checked = options.fit !== false;
+    if (options.voices && typeof options.voices === "object") {
+      state.studio.speakerVoices = Object.assign({}, options.voices);
+    }
+    $("#studio-duck").disabled = $("#studio-dub-mode").value !== "duck";
+
+    const result = $("#studio-dub-result");
+    if (!result) return;
+    const ready = !!(dub && dub.ready);
+    result.hidden = !ready;
+    if (!ready) {
+      const audio = $("#studio-dub-audio");
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute("src");
+      }
+      $("#studio-dub-video-row").hidden = true;
+      return;
+    }
+    const jobId = encodeURIComponent(job.id);
+    const audio = $("#studio-dub-audio");
+    const audioSource = "/api/studio/audio?id=" + jobId + "&track=dub";
+    if (audio && audio.getAttribute("src") !== audioSource) audio.src = audioSource;
+    const hasVideo = !!dub.video;
+    $("#studio-dub-video-row").hidden = !hasVideo;
+    if (hasVideo) {
+      const video = $("#studio-dub-video");
+      const videoSource = "/api/studio/audio?id=" + jobId + "&track=dub_video";
+      if (video && video.getAttribute("src") !== videoSource) video.src = videoSource;
+    } else {
+      const video = $("#studio-dub-video");
+      if (video) {
+        video.pause();
+        video.removeAttribute("src");
+      }
+    }
+    const meta = [];
+    if (dub.engine) meta.push(dub.engine);
+    if (dub.mode === "duck") meta.push("میکس با صدای اصلی");
+    else if (dub.mode) meta.push("جایگزینی کامل");
+    if (dub.duration) meta.push(formatClock(dub.duration));
+    if (dub.mp3) meta.push("MP3");
+    $("#studio-dub-meta").textContent = meta.join(" · ");
+  }
+
+  function speakerList(job) {
+    const seen = [];
+    ((job && job.segments) || []).forEach((segment) => {
+      if (segment.speaker === null || segment.speaker === undefined || segment.speaker === "") {
+        return;
+      }
+      const key = String(segment.speaker);
+      if (seen.indexOf(key) < 0) seen.push(key);
+    });
+    return seen;
+  }
+
+  function renderStudioSpeakers(job) {
+    const box = $("#studio-speaker-voices");
+    if (!box) return;
+    const speakers = speakerList(job);
+    if (!speakers.length) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    const engine = currentStudioEngine();
+    const options = engine ? ttsVoiceOptions(engine) : [];
+    box.hidden = false;
+    box.innerHTML =
+      '<div class="speaker-voices-title">صدای هر گوینده</div>' +
+      speakers
+        .map((key) => {
+          const chosen = (state.studio.speakerVoices || {})[key] || "";
+          const choices =
+            '<option value="">پیش‌فرض</option>' +
+            options
+              .map(
+                (item) =>
+                  '<option value="' +
+                  escapeAttr(item.code) +
+                  '"' +
+                  (item.code === chosen ? " selected" : "") +
+                  ">" +
+                  escapeHtml(item.label || item.code) +
+                  "</option>"
+              )
+              .join("");
+          return (
+            '<div class="speaker-voice-row" data-speaker="' +
+            escapeAttr(key) +
+            '">' +
+            '<span class="speaker-chip">گوینده ' +
+            faNumber(key) +
+            "</span>" +
+            '<select class="compact" data-speaker-select>' +
+            choices +
+            "</select>" +
+            '<button type="button" class="btn ghost small" data-speaker-preview>پیش‌نمایش</button>' +
+            "</div>"
+          );
+        })
+        .join("");
+  }
+
+  function renderStudioExports(job) {
+    const summary = $("#studio-output-summary");
+    if (!summary) return;
+    const segments = (job && job.segments) || [];
+    const hasTranslation = segments.some((segment) =>
+      String(segment.translation || "").trim()
+    );
+    const dub = (job && job.dub) || {};
+    const rows = [
+      ["متن اصلی · TXT / SRT / VTT / JSON", true],
+      ["ترجمه · TXT / SRT / VTT", hasTranslation],
+      ["صدای دوبله · WAV", !!dub.ready],
+      ["صدای دوبله · MP3", !!dub.mp3],
+      ["ویدئوی دوبله‌شده · MP4", !!dub.video],
+    ];
+    summary.innerHTML = rows
+      .map(
+        (row) =>
+          '<li class="' +
+          (row[1] ? "ready" : "missing") +
+          '"><span class="out-mark">' +
+          (row[1] ? "✓" : "—") +
+          "</span>" +
+          escapeHtml(row[0]) +
+          "</li>"
+      )
+      .join("");
+  }
+
+  async function startStudioTranslation() {
+    const job = state.studio.job;
+    if (!job) return;
+    ensureStudioTargets();
+    const target = $("#studio-target").value;
+    if (!target) {
+      toast("زبان مقصد را انتخاب کن.", "warn");
+      return;
+    }
+    const segments = collectStudioSegments();
+    setBusy(true);
+    try {
+      const data = await api("/api/studio/translate", {
+        body: {
+          id: job.id,
+          target: target,
+          segments: segments,
+          force: $("#studio-retranslate").checked,
+        },
+      });
+      state.studio.stage = "translate";
+      studioUseJob(data.job);
+      studioTab("translation");
+      studioPoll();
+    } catch (error) {
+      setStatus("#studio-translate-status", "ترجمه شروع نشد: " + error.message, "bad");
+      toast("ترجمه شروع نشد: " + error.message, "error", 8000);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function startStudioDubbing() {
+    const job = state.studio.job;
+    if (!job) return;
+    const segments = collectStudioSegments();
+    const voices = {};
+    $$("#studio-speaker-voices .speaker-voice-row").forEach((row) => {
+      const select = row.querySelector("[data-speaker-select]");
+      if (select && select.value) voices[row.dataset.speaker] = select.value;
+    });
+    const options = {
+      engine: $("#studio-tts-engine").value || "sapi",
+      voice: $("#studio-tts-voice").value || "",
+      mode: $("#studio-dub-mode").value || "replace",
+      duck: Number($("#studio-duck").value || 15) / 100,
+      fit: $("#studio-fit").checked,
+      voices: voices,
+    };
+    $("#studio-dub-result").hidden = true;
+    setBusy(true);
+    try {
+      const data = await api("/api/studio/dub", {
+        body: { id: job.id, options: options, segments: segments },
+      });
+      state.studio.stage = "tts";
+      studioUseJob(data.job);
+      studioTab("dubbing");
+      studioPoll();
+    } catch (error) {
+      setStatus("#studio-dub-status", "دوبله شروع نشد: " + error.message, "bad");
+      toast("دوبله شروع نشد: " + error.message, "error", 9000);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function renderStudioExportFiles(result) {
+    const list = $("#studio-export-list");
+    if (!list) return;
+    const files = (result && result.files) || [];
+    list.innerHTML = files
+      .map(
+        (file) =>
+          '<li><span dir="ltr">' + escapeHtml(file) + "</span></li>"
+      )
+      .join("");
+    const open = $("#studio-export-open");
+    if (open) open.hidden = !result || !result.path;
+  }
+
+  async function exportStudio(pick) {
+    const job = state.studio.job;
+    if (!job) return;
+    const segments = collectStudioSegments();
+    if (!segments.length) {
+      toast("متنی برای خروجی وجود ندارد.", "warn");
+      return;
+    }
+    setBusy(true);
+    setStatus("#studio-export-status", pick ? "پنجرهٔ انتخاب پوشه باز شد…" : "در حال ساخت خروجی‌ها…", "");
+    try {
+      const result = await api("/api/studio/export", {
+        body: {
+          id: job.id,
+          folder: state.studio.exportFolder || "",
+          segments: segments,
+          pick: !!pick,
+        },
+      });
+      if (result.cancelled) {
+        setStatus("#studio-export-status", "ذخیره لغو شد.", "warn");
+        return;
+      }
+      state.studio.lastExport = result;
+      renderStudioExportFiles(result);
+      setStatus(
+        "#studio-export-status",
+        "خروجی در " + result.path + " ذخیره شد (" + faNumber((result.files || []).length) + " فایل).",
+        "ok"
+      );
+      toast("خروجی‌ها ذخیره شدند.", "success");
+      loadStudioHistory();
+    } catch (error) {
+      setStatus("#studio-export-status", "خروجی ساخته نشد: " + error.message, "bad");
+      toast("خروجی ساخته نشد: " + error.message, "error", 9000);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openStudioExportFolder() {
+    const job = state.studio.job;
+    if (!job) return;
+    try {
+      await api("/api/open-folder", { body: { key: "exports:" + job.id } });
+    } catch (error) {
+      toast("پوشه باز نشد: " + error.message, "error");
+    }
+  }
+
+  async function loadStudioSettings() {
+    if (state.studio.settingsLoaded) return;
+    try {
+      const data = await api("/api/translate/settings");
+      state.studio.settingsLoaded = true;
+      state.studio.languages = data.languages || [];
+      const settings = data.settings || {};
+      state.studio.defaultEngine = settings.tts_engine || state.studio.defaultEngine || "sapi";
+      state.studio.defaultVoice = settings.voice || state.studio.defaultVoice || "";
+      state.studio.defaultTarget = settings.target || "fa";
+      ensureStudioTargets();
+    } catch (error) {
+      /* the translate page reports provider problems in detail */
+    }
+  }
+
+  function ensureStudioTargets() {
+    const select = $("#studio-target");
+    if (!select) return;
+    const languages = state.studio.languages || [];
+    if (!languages.length) {
+      if (!select.options.length) {
+        select.innerHTML = '<option value="fa">فارسی</option><option value="en">English</option>';
+      }
+      return;
+    }
+    if (select.dataset.filled === "1") return;
+    select.innerHTML = languages
+      .map(
+        (item) =>
+          '<option value="' +
+          escapeAttr(item.code) +
+          '">' +
+          escapeHtml(item.label) +
+          "</option>"
+      )
+      .join("");
+    select.dataset.filled = "1";
+    const wanted =
+      (state.studio.job && state.studio.job.target) ||
+      state.studio.defaultTarget ||
+      "fa";
+    if (Array.from(select.options).some((item) => item.value === wanted)) {
+      select.value = wanted;
+    }
+  }
+
+  async function loadStudioVoices() {
+    if (state.studio.voicesLoaded) return;
+    try {
+      const data = await api("/api/translate/voices", { body: {} });
+      state.studio.voicesLoaded = true;
+      state.studio.engines = data.engines || [];
+      if (!state.studio.engines.length && data.voices) {
+        state.studio.engines = [
+          {
+            code: "sapi",
+            label: "صدای ویندوز (SAPI)",
+            available: true,
+            missing: [],
+            hint: "",
+            catalog: [],
+            voices: data.voices.map((name) => ({ code: name, label: name })),
+          },
+        ];
+      }
+      renderStudioEngines();
+      renderStudioSpeakers(state.studio.job);
+    } catch (error) {
+      state.studio.voicesLoaded = false;
+    }
+  }
+
+  async function previewStudioVoice(voice) {
+    const engine = $("#studio-tts-engine").value || "sapi";
+    const text = String(voice || "").toLowerCase().indexOf("en") === 0
+      ? "Hello, this is a voice preview."
+      : "سلام؛ این یک آزمایش صداست.";
+    setStatus("#studio-dub-status", "در حال ساخت پیش‌نمایش…", "");
+    try {
+      const data = await api("/api/translate/tts", {
+        body: { text: text, engine: engine, voice: voice || "", speed: 1 },
+      });
+      const box = $("#studio-voice-preview");
+      if (box) {
+        box.hidden = false;
+        box.innerHTML =
+          '<audio controls autoplay src="/api/translate/audio?id=' +
+          encodeURIComponent(data.id) +
+          '"></audio>';
+      }
+      setStatus("#studio-dub-status", "پیش‌نمایش صدا آماده است.", "ok");
+    } catch (error) {
+      setStatus("#studio-dub-status", "پیش‌نمایش ساخته نشد: " + error.message, "bad");
+    }
+  }
+
+  function applyStudioTools(data) {
+    if (!data) return;
+    state.studio.tools = data;
+    const ffmpeg = data.ffmpeg || {};
+    const download = data.download || {};
+    const job = data.job || {};
+    $("#studio-tools").hidden = false;
+    const install = $("#studio-tools-install");
+    if (ffmpeg.available) {
+      setStatus(
+        "#studio-tools-status",
+        "ffmpeg آماده است · " + (ffmpeg.version || "") +
+          (ffmpeg.source === "system" ? " (سیستمی)" : ""),
+        "ok"
+      );
+      install.hidden = true;
+      $("#studio-tools-hint").textContent = "ویدئو، MP3 و ساخت MP4 فعال است.";
+      $("#studio-tools-progress").hidden = true;
+    } else {
+      setStatus(
+        "#studio-tools-status",
+        "ffmpeg نصب نیست؛ برای ویدئو و فرمت‌های فشرده لازم است.",
+        "warn"
+      );
+      install.hidden = job.state === "running";
+      $("#studio-tools-hint").textContent =
+        "دانلود یک‌بارهٔ " + formatBytes(download.size || 0) +
+        " · " + (download.license || "") ;
+      if (job.state === "running") {
+        pollStudioTools();
+      } else {
+        $("#studio-tools-progress").hidden = true;
+        if (job.state === "error") {
+          setStatus("#studio-tools-status", "نصب ffmpeg ناموفق بود: " + (job.error || ""), "bad");
+        }
+      }
+    }
+  }
+
+  async function loadStudioTools() {
+    try {
+      const data = await api("/api/tools");
+      applyStudioTools(data);
+    } catch (error) {
+      $("#studio-tools").hidden = false;
+      setStatus("#studio-tools-status", "وضعیت ffmpeg خوانده نشد: " + error.message, "bad");
+    }
+  }
+
+  function stopStudioToolsPoll() {
+    if (state.studio.toolsTimer) {
+      clearTimeout(state.studio.toolsTimer);
+      state.studio.toolsTimer = null;
+    }
+  }
+
+  function pollStudioTools() {
+    stopStudioToolsPoll();
+    const tick = async () => {
+      let data;
+      try {
+        data = await api("/api/tools/job");
+      } catch (error) {
+        state.studio.toolsTimer = setTimeout(tick, 1500);
+        return;
+      }
+      const job = data.job || {};
+      const progress = $("#studio-tools-progress");
+      const bar = $("#studio-tools-progress-bar");
+      if (job.state === "running") {
+        if (progress) progress.hidden = false;
+        if (bar) bar.style.width = Math.max(2, Number(job.percent) || 0) + "%";
+        setStatus(
+          "#studio-tools-status",
+          (job.message || "در حال نصب ffmpeg…") + " " + faNumber(job.percent || 0) + "٪",
+          ""
+        );
+        state.studio.toolsTimer = setTimeout(tick, 800);
+        return;
+      }
+      if (job.state === "done") {
+        toast("ffmpeg نصب شد.", "success");
+        loadStudioTools();
+        return;
+      }
+      if (job.state === "error") {
+        setStatus("#studio-tools-status", "نصب ناموفق بود: " + (job.error || ""), "bad");
+        if (progress) progress.hidden = true;
+        loadStudioTools();
+        return;
+      }
+      loadStudioTools();
+    };
+    state.studio.toolsTimer = setTimeout(tick, 700);
+  }
+
+  async function installStudioTools() {
+    const data = state.studio.tools || {};
+    const download = data.download || {};
+    const message =
+      "ffmpeg برای خواندن ویدئو، MP3 و ساخت خروجی MP4 لازم است.\n\n" +
+      (download.label || "FFmpeg") + "\n" +
+      "حجم: " + formatBytes(download.size || 0) + "\n" +
+      "مجوز: " + (download.license || "GPL") + "\n\n" +
+      "فایل از GitHub دانلود و SHA-256 آن بررسی می‌شود. ادامه می‌دهی؟";
+    if (!confirm(message)) return;
+    setBusy(true);
+    try {
+      const result = await api("/api/tools/install", { body: {} });
+      if (result.tools) applyStudioTools(result.tools);
+      pollStudioTools();
+    } catch (error) {
+      setStatus("#studio-tools-status", "شروع نصب نشد: " + error.message, "bad");
+      toast("نصب ffmpeg شروع نشد: " + error.message, "error", 9000);
+    } finally {
+      setBusy(false);
+    }
   }
 
   function highlightStudioSegment(currentTime) {
@@ -1347,27 +2180,33 @@
   }
 
   function collectStudioSegments() {
-    if (!state.studio.job) return [];
-    const segments = state.studio.job.segments || [];
-    return $$("#studio-segments .segment")
-      .map((row) => {
-        const origin = segments[Number(row.dataset.index)] || {};
-        const text = row.querySelector(".seg-text").value.trim();
-        return {
-          start: origin.start || 0,
-          end: origin.end || 0,
-          speaker: origin.speaker || null,
-          text: text,
-        };
-      })
-      .filter((segment) => segment.text);
+    const job = state.studio.job;
+    if (!job) return [];
+    return (job.segments || []).map((origin, index) => {
+      const textNode = $(
+        '#studio-segments .segment[data-index="' + index + '"] .seg-text'
+      );
+      const trNode = $(
+        '#studio-translations .segment[data-index="' + index + '"] .seg-translation'
+      );
+      return {
+        start: Number(origin.start) || 0,
+        end: Number(origin.end) || 0,
+        speaker: origin.speaker === undefined ? null : origin.speaker,
+        text: textNode ? textNode.value.trim() : String(origin.text || "").trim(),
+        translation: trNode
+          ? trNode.value.trim()
+          : String(origin.translation || "").trim(),
+      };
+    });
   }
 
   async function saveStudio() {
     const job = state.studio.job;
     if (!job) return;
     const segments = collectStudioSegments();
-    if (!segments.length) {
+    const text = studioText();
+    if (!text) {
       toast("متنی برای ذخیره وجود ندارد.", "warn");
       return;
     }
@@ -1377,6 +2216,7 @@
         body: {
           id: job.id,
           format: $("#studio-format").value,
+          lang: $("#studio-save-lang").value,
           segments: segments,
         },
       });
@@ -1395,7 +2235,8 @@
   }
 
   async function copyStudioText() {
-    const text = studioText();
+    const text =
+      state.studio.tab === "translation" ? studioTranslationText() : studioText();
     if (!text) {
       toast("متنی برای کپی نیست.", "warn");
       return;
@@ -1446,6 +2287,10 @@
             : job.status === "error"
             ? '<span class="badge bad">خطا</span>'
             : '<span class="badge idle">آپلود</span>';
+        const marks = [];
+        if (job.kind === "video") marks.push("ویدئو");
+        if (job.has_translation) marks.push("ترجمه");
+        if (job.has_dub) marks.push("دوبله");
         return (
           '<div class="history-item' +
           (job.id === active ? " active" : "") +
@@ -1458,6 +2303,7 @@
           escapeHtml(formatWhen(job.created)) +
           " · " +
           formatClock(job.duration) +
+          (marks.length ? " · " + marks.join(" / ") : "") +
           "</div></div>" +
           badge +
           '<button type="button" class="history-del" data-studio-delete="' +
@@ -1472,14 +2318,17 @@
     try {
       const data = await api("/api/studio/job?id=" + encodeURIComponent(identifier));
       studioUseJob(data.job);
-      if (data.job.status === "running") studioPoll();
+      if (data.job.status === "running") {
+        state.studio.stage = data.job.stage || state.studio.stage;
+        studioPoll();
+      }
     } catch (error) {
       toast("فایل باز نشد: " + error.message, "error");
     }
   }
 
   async function deleteStudioJob(identifier) {
-    if (!confirm("این فایل صوتی و متن آن حذف شود؟")) return;
+    if (!confirm("این فایل، متن و خروجی‌های آن حذف شود؟")) return;
     try {
       await api("/api/studio/delete", { body: { id: identifier } });
       if (state.studio.job && state.studio.job.id === identifier) studioReset();
@@ -1534,29 +2383,53 @@
     $("#studio-start").addEventListener("click", startStudioJob);
     $("#studio-cancel").addEventListener("click", cancelStudioJob);
     $("#studio-clear").addEventListener("click", () => studioReset());
+    $("#studio-tools-install").addEventListener("click", installStudioTools);
     $("#studio-again").addEventListener("click", () => {
       $("#studio-editor").hidden = true;
       $("#studio-options").hidden = false;
       setStatus("#studio-status", "", "");
     });
-    $("#studio-translate").addEventListener("click", () => {
-      const text = studioText();
-      if (!text) {
-        toast("متنی برای ترجمه نیست.", "warn");
-        return;
-      }
-      try {
-        sessionStorage.setItem("typi3t.translate.text", text);
-      } catch (error) {
-        /* private mode is unlikely inside the app window */
-      }
-      showPage("translate");
-      toast("متن استودیو به صفحهٔ ترجمه رفت.", "success");
+
+    $$(".studio-tab").forEach((node) => {
+      node.addEventListener("click", () => studioTab(node.dataset.studioTab));
     });
+    $("#studio-translate-run").addEventListener("click", startStudioTranslation);
+    $("#studio-dub-run").addEventListener("click", startStudioDubbing);
+    $("#studio-tts-engine").addEventListener("change", () => {
+      state.studio.defaultEngine = $("#studio-tts-engine").value;
+      state.studio.defaultVoice = "";
+      renderStudioVoices("");
+      renderStudioSpeakers(state.studio.job);
+    });
+    $("#studio-tts-voice").addEventListener("change", () => {
+      state.studio.defaultVoice = $("#studio-tts-voice").value;
+    });
+    $("#studio-dub-mode").addEventListener("change", () => {
+      $("#studio-duck").disabled = $("#studio-dub-mode").value !== "duck";
+    });
+    $("#studio-export-default").addEventListener("click", () => exportStudio(false));
+    $("#studio-export-pick").addEventListener("click", () => exportStudio(true));
+    $("#studio-export-open").addEventListener("click", openStudioExportFolder);
     $("#studio-save").addEventListener("click", saveStudio);
     $("#studio-copy").addEventListener("click", copyStudioText);
     $("#studio-toggle-plain").addEventListener("click", toggleStudioPlain);
     $("#studio-history-refresh").addEventListener("click", loadStudioHistory);
+    $("#studio-speaker-voices").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-speaker-preview]");
+      if (!button) return;
+      const row = button.closest("[data-speaker]");
+      const select = row ? row.querySelector("[data-speaker-select]") : null;
+      previewStudioVoice(select ? select.value : "");
+    });
+    $("#studio-speaker-voices").addEventListener("change", (event) => {
+      const select = event.target.closest("[data-speaker-select]");
+      if (!select) return;
+      const row = select.closest("[data-speaker]");
+      if (!row) return;
+      if (!state.studio.speakerVoices) state.studio.speakerVoices = {};
+      if (select.value) state.studio.speakerVoices[row.dataset.speaker] = select.value;
+      else delete state.studio.speakerVoices[row.dataset.speaker];
+    });
 
     $("#studio-history").addEventListener("click", (event) => {
       const remove = event.target.closest("[data-studio-delete]");
@@ -1574,23 +2447,29 @@
       if (item) openStudioJob(item.dataset.studioJob);
     });
 
-    $("#studio-segments").addEventListener("click", (event) => {
-      const seek = event.target.closest("[data-seek]");
-      if (!seek) return;
-      const audio = $("#studio-audio");
-      const seconds = Number(seek.dataset.seek) || 0;
-      audio.currentTime = Math.max(0, seconds - 0.05);
-      audio.play().catch(() => {});
+    ["#studio-segments", "#studio-translations"].forEach((selector) => {
+      $(selector).addEventListener("click", (event) => {
+        const seek = event.target.closest("[data-seek]");
+        if (!seek) return;
+        studioSeek(Number(seek.dataset.seek) || 0);
+      });
     });
 
+    const pauseStudios = () => {
+      ["#studio-audio", "#studio-video", "#studio-dub-audio", "#studio-dub-video"].forEach(
+        (selector) => {
+          const media = $(selector);
+          if (media && !media.paused) media.pause();
+        }
+      );
+    };
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || state.hotkeyCapture) return;
       if (state.studio.running) {
         cancelStudioJob();
         return;
       }
-      const audio = $("#studio-audio");
-      if (audio && !audio.paused) audio.pause();
+      pauseStudios();
     });
   }
 
