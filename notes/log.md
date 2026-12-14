@@ -1108,10 +1108,13 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
   صدای SAPI (David/Zira) در حالت duck → WAV (~۴.۰۸s)، MP3 (~۹۷KB) و MP4
   (~۱۱۱KB)؛ ffprobe: `h264` + `aac`.
 - `node --check app.js` و `py_compile` پاس.
+- **بیلد/نصب‌کنندهٔ جدید:** `build.ps1 -Clean -ModelDir … -DiarizationDir … -Installer`
+  موفق؛ `dist\\typi3t` = 628.9MB (مدل Shenava 437.6MB + دیاریزیشن 32.7MB) و
+  `dist\\installer\\typi3t-setup-0.1.0.exe` = 494,126,425 بایت (~۴۷۱MB).
+  `numpy` و ماژول‌های `dubbing/studio/tools/translate/tts` در بسته هستند.
 
 ### باقی‌مانده
 
-- [ ] بیلد و نصب‌کنندهٔ جدید (بعد از تست دستی UI توسط کاربر).
-- [ ] تست دستی کاربر: ویدئوی واقعی، تفکیک گوینده، ترجمه با Gemini و دوبله.
+- [ ] تست دستی کاربر: نصب نسخهٔ جدید، ویدئوی واقعی، تفکیک گوینده، ترجمه با Gemini و دوبله.
 - [ ] فاز بعد: زیرنویس سوخته (burn-in) و زبان‌های دوبلهٔ بیشتر.
 
