@@ -956,6 +956,54 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] تست دستی کاربر: Esc در حین ضبط، هات‌کی F-key، کارت تاریخچه، polish با
       provider واقعی، و بیلد/نصب‌کنندهٔ جدید.
 
+---
+
+## ۲۰۲۶-۱۲-۱۴ — provider/fallback، فهرست خودکار مدل‌ها و دانلود مدل
+
+### انجام‌شده
+
+- **رفع خطای اتصال provider:** آدرس بومی Gemini
+  (`https://generativelanguage.googleapis.com/v1beta`) مسیر
+  OpenAI-compatible نیست و Bearer را قبول نمی‌کند. `normalize_base_url`
+  خودکار `/v1beta/openai` را می‌سازد و پیشوند `models/` از نام مدل حذف می‌شود.
+  با کلید واقعی کاربر تست شد: `/models` هفتاد مدل برگرداند و
+  `gemini-3.8-flash` پاسخ داد (پاسخ اول ~۵۵ ثانیه؛ timeout پیش‌فرض ۶۰s بود،
+  سقف تنظیمات به ۳۰۰s رفت و پیام timeout راهنمای مدل سبک‌تر داد).
+- **preset جدید `gemini`** در `PROVIDERS` با base درست و مدل پیش‌فرض
+  `gemini-3.1-flash-lite`.
+- **زنجیرهٔ جایگزین:** `FallbackProvider` در `TranslateSettings` (حداکثر ۵ مورد)،
+  `provider_entries`/`_translate_chunk_chain`/`complete_with_fallback`،
+  تلاش به‌ترتیب و ادامه از provider موفقی که آخرین قطعه را ترجمه کرد. کلید هر
+  entry با نام `translate-api-key-<id>` در Credential Manager است و id ذخیره‌شده
+  پایدار می‌ماند. `polish` هم از همان زنجیره استفاده می‌کند.
+- **UI ترجمه:** کارت زنجیرهٔ جایگزین با افزودن/حذف/جابه‌جایی/تست/دریافت مدل/
+  حذف کلید؛ ذخیرهٔ کلید هر entry؛ فیلد timeout؛ نمایش «(جایگزین)» در متادیتا.
+- **فهرست خودکار مدل‌ها:** endpoint جدید `/api/translate/models` و datalist؛
+  بعد از باز شدن صفحه، تغییر provider و تست اتصال، فهرست مدل‌ها خودکار گرفته
+  می‌شود (کش به‌ازای provider|base).
+- **دانلود/بروزرسانی مدل‌ها:** ماژول جدید `webui/models.py` با دانلود
+  ادامه‌پذیر `.part`، بررسی اندازه، `manifest.json` برای Shenava، و endpointهای
+  `GET /api/models/job`، `POST /api/models/check`، `POST /api/models/install`.
+  صفحهٔ مدل‌ها دکمهٔ نصب/بروزرسانی، بررسی بروزرسانی، نوار پیشرفت زنده و هشدار
+  GPL-3.0 برای tinyasr دارد. دانلود از HF/GitHub همان منابع اسکریپت‌های قبلی است.
+- **تست‌ها:** `tests/test_models.py` (بررسی فایل ناقص/ناشناخته و guard نصب) و
+  تست‌های جدید translate/webui برای Gemini، زنجیرهٔ جایگزین، کلید هر entry و
+  endpointهای مدل.
+
+### تأیید
+
+- **۴۲۷ تست پاس** (۳ skip): `.\.venv\Scripts\python.exe -m unittest discover -s tests`
+- `py_compile` فایل‌های تغییر‌یافته و `node --check` روی `app.js` بدون خطا.
+- تست واقعی provider با تنظیمات فعلی کاربر: probe موفق، ۷۰ مدل.
+
+### باقی‌مانده
+
+- [ ] تست دستی UI: افزودن/جابه‌جایی fallback، ذخیرهٔ کلید هر entry، دانلود مدل
+      (Shenava ~۴۳۸MB) و مشاهدهٔ پیشرفت.
+- [ ] بیلد/نصب‌کنندهٔ جدید و بررسی اینکه `models.py` در hiddenimports/spec هست.
+- [ ] tinyasr همچنان GPL-3.0 و خارج از بستهٔ نصب؛ دانلود فقط با تأیید کاربر.
+
+
 
 
 

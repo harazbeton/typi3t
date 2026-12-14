@@ -52,6 +52,9 @@
       loaded: false,
       busy: false,
       voicesLoaded: false,
+      modelCache: {},
+      modelTimer: null,
+      clearKeys: [],
     },
   };
 
@@ -189,7 +192,7 @@
       history.replaceState(null, "", url);
     }
     window.scrollTo(0, 0);
-    if (page === "models" && !state.models) refreshModels();
+    if (page === "models") refreshModels();
     if (page === "home") loadHistory();
     if (page === "studio") loadStudioHistory();
     if (page === "translate") loadTranslate();
@@ -581,17 +584,29 @@
   }
 
   // ── models page ────────────────────────────────────────────
-  async function refreshModels() {
+  let modelPollTimer = null;
+
+  async function refreshModels(silent) {
     try {
       const data = await api("/api/models");
+      const previous = (state.models && state.models.updates) || {};
       state.models = data;
+      state.models.updates = previous;
       renderModels(data);
+      if (!silent) maybePollModelJob(data.job);
     } catch (error) {
       $("#model-cards").innerHTML =
         '<div class="card"><p class="hint">مدل‌ها خوانده نشدند: ' +
         escapeHtml(error.message) +
         "</p></div>";
     }
+  }
+
+  function modelCardInfo(key) {
+    const info = (state.models && state.models[key]) || {};
+    const meta = (state.models && state.models.meta && state.models.meta[key]) || {};
+    const update = (state.models && state.models.updates && state.models.updates[key]) || null;
+    return { info: info, meta: meta, update: update };
   }
 
   function renderModels(data) {
@@ -618,13 +633,37 @@
         info: data.diarization,
       },
     ];
-
+    const job = data.job || {};
     $("#model-cards").innerHTML = cards
       .map((card) => {
         const info = card.info || {};
+        const update = (data.updates && data.updates[card.key]) || null;
         let badge = '<span class="badge idle">نصب نشده</span>';
         if (info.ok) badge = '<span class="badge ok">آماده</span>';
         else if (info.exists) badge = '<span class="badge bad">ناقص</span>';
+        let updateLine = "";
+        if (update) {
+          if (update.error) {
+            updateLine =
+              '<div class="model-update bad">بررسی بروزرسانی نشد: ' +
+              escapeHtml(update.error) +
+              "</div>";
+          } else if (update.update_available) {
+            updateLine =
+              '<div class="model-update warn">بروزرسانی موجود است' +
+              (update.remote_bytes ? " · " + formatBytes(update.remote_bytes) : "") +
+              "</div>";
+          } else {
+            updateLine = '<div class="model-update ok">به‌روز است</div>';
+          }
+        }
+        const busy = job.state === "running" && job.kind === card.key;
+        const label = info.ok ? "بروزرسانی" : "نصب/دانلود";
+        const meta = (data.meta && data.meta[card.key]) || {};
+        const license =
+          meta.license && card.key !== "shenava"
+            ? '<div class="model-license">' + escapeHtml(meta.license) + "</div>"
+            : "";
         return (
           '<article class="card model-card">' +
           '<div class="model-head"><div>' +
@@ -644,13 +683,133 @@
           "</span><span>" +
           escapeHtml(card.hint) +
           "</span></div>" +
-          '<div class="model-actions"><button type="button" class="btn ghost small" data-open-folder="' +
+          license +
+          updateLine +
+          '<div class="model-actions">' +
+          '<button type="button" class="btn primary small" data-model-install="' +
           card.key +
-          '">باز کردن پوشه</button></div>' +
-          "</article>"
+          '"' +
+          (busy ? " disabled" : "") +
+          ">" +
+          (busy ? "در حال دانلود…" : label) +
+          "</button>" +
+          '<button type="button" class="btn ghost small" data-open-folder="' +
+          card.key +
+          '">باز کردن پوشه</button>' +
+          "</div></article>"
         );
       })
       .join("");
+  }
+
+  async function checkModelUpdates() {
+    const button = $("#models-check");
+    button.disabled = true;
+    button.textContent = "در حال بررسی…";
+    try {
+      const data = await api("/api/models/check", { body: {} });
+      if (state.models) {
+        state.models.updates = data.updates || {};
+        renderModels(state.models);
+      }
+      const updates = Object.values(data.updates || {}).filter(
+        (item) => item && item.update_available
+      );
+      toast(
+        updates.length
+          ? faNumber(updates.length) + " مدل بروزرسانی دارد."
+          : "همهٔ مدل‌ها به‌روز هستند.",
+        updates.length ? "warn" : "success"
+      );
+    } catch (error) {
+      toast("بررسی بروزرسانی ناموفق: " + error.message, "error", 9000);
+    } finally {
+      button.disabled = false;
+      button.textContent = "بررسی بروزرسانی";
+    }
+  }
+
+  async function installModel(kind) {
+    if (kind === "tinyasr") {
+      const ok = confirm(
+        "tinyasr تحت مجوز GPL-3.0 است و در بستهٔ نصب نیست.\n" +
+          "با دانلود، خودت مسئول رعایت شرایط مجوز و توزیع آن هستی. ادامه بدهم؟"
+      );
+      if (!ok) return;
+    } else if (kind === "shenava") {
+      const info = state.models && state.models.shenava;
+      if (info && info.ok && !confirm("مدل Shenava دوباره دانلود و جایگزین شود؟")) return;
+      if (info && !info.ok) {
+        const ok = confirm(
+          "مدل Shenava (حدود ۴۳۸ مگابایت) دانلود می‌شود. ادامه بدهم؟"
+        );
+        if (!ok) return;
+      }
+    }
+    try {
+      const data = await api("/api/models/install", { body: { kind: kind } });
+      showModelProgress(data.job || {});
+      startModelPolling();
+      toast("دانلود شروع شد؛ صفحه را نبند.", "info", 6000);
+    } catch (error) {
+      toast("دانلود شروع نشد: " + error.message, "error", 9000);
+    }
+  }
+
+  function showModelProgress(job) {
+    const box = $("#model-progress");
+    if (!box) return;
+    const running = job.state === "running" || job.state === "starting";
+    box.hidden = !running && job.state !== "error";
+    const text = $("#model-progress-text");
+    const fill = $("#model-progress-fill");
+    if (job.state === "error") {
+      text.textContent = "دانلود ناموفق: " + (job.error || "خطای نامشخص");
+    } else if (running) {
+      const name = job.file || job.kind || "";
+      text.textContent =
+        "در حال دریافت " +
+        name +
+        (job.files ? " (" + faNumber(job.index) + "/" + faNumber(job.files) + ")" : "") +
+        " · " +
+        faNumber(job.percent || 0) +
+        "٪";
+    } else if (job.state === "done") {
+      text.textContent = job.message || "نصب کامل شد.";
+    }
+    fill.style.width = Math.max(0, Math.min(100, Number(job.percent) || 0)) + "%";
+    fill.classList.toggle("bad", job.state === "error");
+  }
+
+  function maybePollModelJob(job) {
+    if (job && (job.state === "running" || job.state === "starting")) {
+      showModelProgress(job);
+      startModelPolling();
+    }
+  }
+
+  function startModelPolling() {
+    if (modelPollTimer) return;
+    modelPollTimer = setInterval(async () => {
+      try {
+        const data = await api("/api/models/job");
+        const job = data.job || {};
+        showModelProgress(job);
+        if (job.state !== "running" && job.state !== "starting") {
+          clearInterval(modelPollTimer);
+          modelPollTimer = null;
+          if (job.state === "done") {
+            toast(job.message || "نصب مدل کامل شد.", "success");
+          } else if (job.state === "error") {
+            toast("دانلود ناموفق: " + (job.error || "خطا"), "error", 10000);
+          }
+          refreshModels(true);
+        }
+      } catch (error) {
+        clearInterval(modelPollTimer);
+        modelPollTimer = null;
+      }
+    }, 900);
   }
 
   async function openFolder(key) {
@@ -1446,7 +1605,170 @@
       provider: ($("#translate-provider-select").value || settings.provider || "openai"),
       base_url: ($("#translate-base-url").value || settings.base_url || "").trim(),
       model: ($("#translate-model").value || settings.model || "").trim(),
+      fallbacks: collectFallbacks(),
     };
+  }
+
+  const KEY_PROVIDERS = ["openai", "gemini"];
+  const FALLBACK_MAX = 5;
+
+  function providerPreset(code) {
+    return (state.translate.providers || []).find((item) => item.code === code) || null;
+  }
+
+  function fallbacks() {
+    return translateSettings().fallbacks || [];
+  }
+
+  function collectFallbacks() {
+    return fallbacks().map((entry) => ({
+      id: entry.id || "",
+      provider: entry.provider,
+      base_url: (entry.base_url || "").trim(),
+      model: (entry.model || "").trim(),
+    }));
+  }
+
+  function fallbackNode(identifier) {
+    return (
+      $$("#translate-fallbacks [data-fallback]").find(
+        (node) => node.getAttribute("data-fallback") === identifier
+      ) || null
+    );
+  }
+
+  function renderFallbacks() {
+    const box = $("#translate-fallbacks");
+    if (!box) return;
+    const list = fallbacks();
+    const providers = state.translate.providers || [];
+    if (!list.length) {
+      box.innerHTML =
+        '<p class="empty small">هنوز provider جایگزینی اضافه نشده است؛ provider اصلی تنها مسیر است.</p>';
+      return;
+    }
+    box.innerHTML = list
+      .map((entry, index) => {
+        const options = providers
+          .map(
+            (item) =>
+              '<option value="' +
+              escapeAttr(item.code) +
+              '"' +
+              (item.code === entry.provider ? " selected" : "") +
+              ">" +
+              escapeHtml(item.label) +
+              "</option>"
+          )
+          .join("");
+        const keyLabel = entry.has_key
+          ? '<small class="ok">ذخیره شده</small>'
+          : '<small class="muted">ذخیره نشده</small>';
+        return (
+          '<div class="fallback-item" data-fallback="' +
+          escapeAttr(entry.id || "") +
+          '" data-index="' +
+          index +
+          '">' +
+          '<div class="fallback-item-head">' +
+          '<span class="fallback-index">' +
+          faNumber(index + 1) +
+          "</span>" +
+          '<select data-field="provider" aria-label="provider جایگزین">' +
+          options +
+          "</select>" +
+          '<div class="fallback-move">' +
+          '<button type="button" class="icon-btn" data-fallback-up title="بالا" aria-label="بالا">↑</button>' +
+          '<button type="button" class="icon-btn" data-fallback-down title="پایین" aria-label="پایین">↓</button>' +
+          '<button type="button" class="icon-btn" data-fallback-remove title="حذف" aria-label="حذف">×</button>' +
+          "</div></div>" +
+          '<div class="field-row">' +
+          '<label class="field"><span class="field-label">آدرس پایه</span>' +
+          '<input dir="ltr" data-field="base_url" autocomplete="off" spellcheck="false" value="' +
+          escapeAttr(entry.base_url || "") +
+          '"></label>' +
+          '<label class="field"><span class="field-label">مدل</span>' +
+          '<input dir="ltr" data-field="model" list="translate-models" autocomplete="off" spellcheck="false" value="' +
+          escapeAttr(entry.model || "") +
+          '"></label>' +
+          "</div>" +
+          '<div class="field-row">' +
+          '<label class="field"><span class="field-label">کلید API ' +
+          keyLabel +
+          "</span>" +
+          '<input type="password" dir="ltr" data-field="api_key" autocomplete="new-password" spellcheck="false" placeholder="کلید جدید… (خالی = بدون تغییر)"></label>' +
+          '<div class="field fallback-buttons">' +
+          '<button type="button" class="btn ghost small" data-fallback-test>تست</button>' +
+          '<button type="button" class="btn ghost small" data-fallback-models>مدل‌ها</button>' +
+          '<button type="button" class="btn ghost small" data-fallback-clear>حذف کلید</button>' +
+          "</div></div>" +
+          '<p class="hint" data-role="status"></p>' +
+          "</div>"
+        );
+      })
+      .join("");
+  }
+
+  function addFallback() {
+    if (!state.translate.settings) state.translate.settings = {};
+    const list = fallbacks();
+    if (list.length >= FALLBACK_MAX) {
+      toast("حداکثر " + faNumber(FALLBACK_MAX) + " provider جایگزین مجاز است.", "warn");
+      return;
+    }
+    const used = list.map((item) => item.provider);
+    const preset =
+      (state.translate.providers || []).find(
+        (item) => item.code !== "custom" && used.indexOf(item.code) < 0
+      ) || providerPreset("openai");
+    list.push({
+      id: "draft-" + Date.now().toString(36) + "-" + list.length,
+      provider: preset ? preset.code : "openai",
+      base_url: preset ? preset.base_url || "" : "",
+      model: preset ? preset.model || "" : "",
+      has_key: false,
+    });
+    translateSettings().fallbacks = list;
+    renderFallbacks();
+  }
+
+  function removeFallback(identifier) {
+    const list = fallbacks();
+    const index = list.findIndex((item) => item.id === identifier);
+    if (index < 0) return;
+    const removed = list[index];
+    if (removed.id && removed.has_key) {
+      state.translate.clearKeys.push(removed.id);
+    }
+    list.splice(index, 1);
+    translateSettings().fallbacks = list;
+    renderFallbacks();
+  }
+
+  function moveFallback(identifier, delta) {
+    const list = fallbacks();
+    const index = list.findIndex((item) => item.id === identifier);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= list.length) return;
+    const [entry] = list.splice(index, 1);
+    list.splice(target, 0, entry);
+    translateSettings().fallbacks = list;
+    renderFallbacks();
+  }
+
+  function syncFallback(identifier) {
+    const node = fallbackNode(identifier);
+    if (!node) return null;
+    const entry = fallbacks().find((item) => item.id === identifier);
+    if (!entry) return null;
+    const read = (field) => {
+      const input = node.querySelector('[data-field="' + field + '"]');
+      return input ? input.value.trim() : "";
+    };
+    entry.provider = read("provider") || entry.provider;
+    entry.base_url = read("base_url");
+    entry.model = read("model");
+    return entry;
   }
 
   function updateTranslateCount() {
@@ -1464,7 +1786,7 @@
     const model = settings.model || "—";
     $("#translate-provider-label").textContent = label + " · " + model;
     const ready =
-      settings.provider === "openai"
+      KEY_PROVIDERS.indexOf(settings.provider) >= 0
         ? !!settings.has_key
         : !!settings.base_url && !!settings.model;
     const dot = $("#translate-dot");
@@ -1524,6 +1846,9 @@
     $("#translate-base-url").value = settings.base_url || "";
     $("#translate-model").value = settings.model || "";
     $("#translate-key").value = "";
+    $("#translate-timeout").value = settings.timeout || 60;
+    state.translate.clearKeys = [];
+    renderFallbacks();
     $("#translate-key-state").textContent = settings.has_key
       ? "کلید ذخیره شده است."
       : "کلید ذخیره نشده است.";
@@ -1579,9 +1904,107 @@
       fillTranslateForm();
       loadTranslateVoices();
       applyStudioTranslateText();
+      autoLoadTranslateModels();
     } catch (error) {
       setStatus("#translate-status", "تنظیمات ترجمه خوانده نشد: " + error.message, "bad");
     }
+  }
+
+  // ── provider model lists ───────────────────────────────────
+  function modelCacheKey(provider, baseUrl) {
+    return String(provider || "") + "|" + String(baseUrl || "");
+  }
+
+  function applyModelList(models) {
+    const list = $("#translate-models");
+    if (!list) return;
+    list.innerHTML = (models || [])
+      .map((item) => '<option value="' + escapeAttr(item) + '"></option>')
+      .join("");
+  }
+
+  function setFallbackStatus(node, message, kind) {
+    if (!node) return;
+    node.textContent = message;
+    node.className = "hint" + (kind ? " " + kind : "");
+  }
+
+  async function refreshTranslateModels(options) {
+    const opts = options || {};
+    const identifier = opts.identifier || "";
+    if (identifier) syncFallback(identifier);
+    const node = identifier ? fallbackNode(identifier) : null;
+    const entry = identifier
+      ? fallbacks().find((item) => item.id === identifier)
+      : null;
+    if (identifier && !entry) return [];
+    const settings = translateSettings();
+    const provider = entry
+      ? entry.provider
+      : $("#translate-provider-select").value || settings.provider || "";
+    const baseUrl = entry
+      ? (entry.base_url || "").trim()
+      : ($("#translate-base-url").value || "").trim();
+    const model = entry
+      ? (entry.model || "").trim()
+      : ($("#translate-model").value || "").trim();
+    const keyInput = node
+      ? node.querySelector('[data-field="api_key"]')
+      : $("#translate-key");
+    const apiKey = opts.apiKey || (keyInput ? keyInput.value.trim() : "");
+    if (!provider || !baseUrl || !model) {
+      if (!opts.silent) {
+        toast("برای دریافت مدل‌ها، provider و آدرس پایه را پر کن.", "warn");
+      }
+      return [];
+    }
+    const key = modelCacheKey(provider, baseUrl);
+    if (opts.cached && state.translate.modelCache[key]) {
+      applyModelList(state.translate.modelCache[key]);
+      return state.translate.modelCache[key];
+    }
+    const status = node ? node.querySelector('[data-role="status"]') : null;
+    const stateLabel = $("#translate-models-state");
+    if (!opts.silent) {
+      if (status) setFallbackStatus(status, "در حال دریافت فهرست مدل‌ها…", "");
+      if (stateLabel && !identifier) stateLabel.textContent = "در حال دریافت…";
+      setStatus("#translate-models-hint", "در حال دریافت فهرست مدل‌ها از provider…", "");
+    }
+    const body = { provider: provider, base_url: baseUrl, model: model, api_key: apiKey };
+    if (entry && entry.id && entry.id.indexOf("draft-") !== 0) body.id = entry.id;
+    try {
+      const data = await api("/api/translate/models", { body: body });
+      const models = data.models || [];
+      state.translate.modelCache[key] = models;
+      applyModelList(models);
+      const label = faNumber(models.length) + " مدل";
+      if (stateLabel && !identifier) stateLabel.textContent = label;
+      if (!identifier) {
+        setStatus(
+          "#translate-models-hint",
+          "فهرست " + label + " دریافت شد؛ در فیلد مدل انتخاب یا تایپ کن.",
+          "ok"
+        );
+      }
+      if (status) setFallbackStatus(status, label + " روی این provider پیدا شد.", "ok");
+      return models;
+    } catch (error) {
+      if (status) setFallbackStatus(status, "فهرست مدل‌ها نیامد: " + error.message, "bad");
+      if (!identifier && !opts.silent) {
+        setStatus("#translate-models-hint", "دریافت فهرست مدل‌ها نشد: " + error.message, "bad");
+      }
+      if (stateLabel && !identifier && !opts.silent) stateLabel.textContent = "";
+      return [];
+    }
+  }
+
+  function autoLoadTranslateModels() {
+    const settings = translateSettings();
+    if (!settings.base_url || !settings.model) return;
+    clearTimeout(state.translate.modelTimer);
+    state.translate.modelTimer = setTimeout(() => {
+      refreshTranslateModels({ silent: true, cached: true });
+    }, 700);
   }
 
   function ttsEngines() {
@@ -1724,7 +2147,20 @@
       voice: voice,
       tts_engine: $("#translate-tts-engine").value || "sapi",
       tts_speed: Number($("#translate-tts-speed").value || 1),
+      timeout: Number($("#translate-timeout").value || 60),
+      fallbacks: params.fallbacks,
     };
+    const fallbackKeys = {};
+    $$("#translate-fallbacks [data-fallback]").forEach((node) => {
+      const identifier = node.getAttribute("data-fallback");
+      const input = node.querySelector('[data-field="api_key"]');
+      const value = input ? input.value.trim() : "";
+      if (identifier && value) fallbackKeys[identifier] = value;
+    });
+    if (Object.keys(fallbackKeys).length) payload.fallback_keys = fallbackKeys;
+    if (state.translate.clearKeys.length) {
+      payload.clear_fallback_keys = state.translate.clearKeys.slice();
+    }
     const key = $("#translate-key").value.trim();
     if (key) payload.api_key = key;
     setBusy(true);
@@ -1735,6 +2171,7 @@
       setStatus("#translate-settings-status", "تنظیمات ذخیره شد.", "ok");
       toast("تنظیمات ترجمه ذخیره شد.", "success");
       renderTranslateLanguages();
+      autoLoadTranslateModels();
     } catch (error) {
       setStatus("#translate-settings-status", "ذخیره نشد: " + error.message, "bad");
     } finally {
@@ -1785,12 +2222,100 @@
         "اتصال برقرار است · " + faNumber(data.models) + " مدل روی سرور.",
         "ok"
       );
+      if (data.model_ids && data.model_ids.length) {
+        state.translate.modelCache[modelCacheKey(params.provider, params.base_url)] =
+          data.model_ids;
+        applyModelList(data.model_ids);
+        $("#translate-models-state").textContent = faNumber(data.model_ids.length) + " مدل";
+      }
       toast("اتصال به provider برقرار است.", "success");
     } catch (error) {
       setStatus("#translate-settings-status", "تست ناموفق: " + error.message, "bad");
     } finally {
       setBusy(false);
     }
+  }
+
+  async function testFallback(identifier) {
+    const node = fallbackNode(identifier);
+    const entry = syncFallback(identifier);
+    if (!node || !entry) return;
+    const status = node.querySelector('[data-role="status"]');
+    const keyInput = node.querySelector('[data-field="api_key"]');
+    if (!entry.base_url || !entry.model) {
+      setFallbackStatus(status, "آدرس پایه و مدل را پر کن.", "bad");
+      return;
+    }
+    setFallbackStatus(status, "در حال تست اتصال…", "");
+    const body = {
+      provider: entry.provider,
+      base_url: entry.base_url,
+      model: entry.model,
+      api_key: keyInput ? keyInput.value.trim() : "",
+    };
+    if (entry.id && entry.id.indexOf("draft-") !== 0) body.id = entry.id;
+    try {
+      const data = await api("/api/translate/test", { body: body });
+      setFallbackStatus(
+        status,
+        "اتصال برقرار است · " + faNumber(data.models || 0) + " مدل روی سرور.",
+        "ok"
+      );
+      if (data.model_ids && data.model_ids.length) {
+        state.translate.modelCache[modelCacheKey(entry.provider, entry.base_url)] =
+          data.model_ids;
+        applyModelList(data.model_ids);
+      }
+    } catch (error) {
+      setFallbackStatus(status, "تست ناموفق: " + error.message, "bad");
+    }
+  }
+
+  async function clearFallbackKey(identifier) {
+    const node = fallbackNode(identifier);
+    const entry = fallbacks().find((item) => item.id === identifier);
+    if (!node || !entry) return;
+    if (!confirm("کلید API این provider جایگزین حذف شود؟")) return;
+    if (!entry.has_key || entry.id.indexOf("draft-") === 0) {
+      const input = node.querySelector('[data-field="api_key"]');
+      if (input) input.value = "";
+      entry.has_key = false;
+      renderFallbacks();
+      return;
+    }
+    try {
+      const data = await api("/api/translate/key", {
+        body: { id: entry.id, clear: true },
+      });
+      state.translate.settings = data.settings || state.translate.settings;
+      renderFallbacks();
+      toast("کلید provider جایگزین حذف شد.", "success");
+    } catch (error) {
+      toast("حذف کلید ناموفق: " + error.message, "error", 8000);
+    }
+  }
+
+  function syncFallbackProvider(identifier) {
+    const node = fallbackNode(identifier);
+    const entry = syncFallback(identifier);
+    if (!node || !entry) return;
+    const preset = providerPreset(entry.provider);
+    if (!preset) return;
+    const knownBase = (state.translate.providers || [])
+      .map((item) => item.base_url)
+      .filter(Boolean);
+    const knownModel = (state.translate.providers || [])
+      .map((item) => item.model)
+      .filter(Boolean);
+    const base = node.querySelector('[data-field="base_url"]');
+    const model = node.querySelector('[data-field="model"]');
+    if (base && (!base.value.trim() || knownBase.indexOf(base.value.trim()) >= 0)) {
+      base.value = preset.base_url || "";
+    }
+    if (model && (!model.value.trim() || knownModel.indexOf(model.value.trim()) >= 0)) {
+      model.value = preset.model || "";
+    }
+    syncFallback(identifier);
   }
 
   async function translateNow() {
@@ -1825,6 +2350,7 @@
           provider: params.provider,
           base_url: params.base_url,
           model: params.model,
+          timeout: Number($("#translate-timeout").value || 60),
         },
       });
       $("#translate-output").value = data.translation || "";
@@ -1833,6 +2359,7 @@
         (data.provider || params.provider) +
         " · " +
         (data.model || params.model) +
+        (data.fallbacks_used ? " (جایگزین)" : "") +
         " · " +
         faNumber(data.chunks || 0) +
         " قطعه · " +
@@ -1934,7 +2461,54 @@
         model.value = preset.model || "";
       }
       $("#translate-provider-hint").textContent = preset.hint || "";
+      autoLoadTranslateModels();
     });
+
+    const fallbackBox = $("#translate-fallbacks");
+    fallbackBox.addEventListener("click", (event) => {
+      const item = event.target.closest("[data-fallback]");
+      if (!item) return;
+      const identifier = item.getAttribute("data-fallback");
+      if (event.target.closest("[data-fallback-up]")) {
+        moveFallback(identifier, -1);
+      } else if (event.target.closest("[data-fallback-down]")) {
+        moveFallback(identifier, 1);
+      } else if (event.target.closest("[data-fallback-remove]")) {
+        removeFallback(identifier);
+      } else if (event.target.closest("[data-fallback-test]")) {
+        testFallback(identifier);
+      } else if (event.target.closest("[data-fallback-models]")) {
+        refreshTranslateModels({ identifier: identifier });
+      } else if (event.target.closest("[data-fallback-clear]")) {
+        clearFallbackKey(identifier);
+      }
+    });
+    fallbackBox.addEventListener("input", (event) => {
+      const item = event.target.closest("[data-fallback]");
+      if (item && event.target.getAttribute("data-field")) {
+        syncFallback(item.getAttribute("data-fallback"));
+      }
+    });
+    fallbackBox.addEventListener("change", (event) => {
+      const item = event.target.closest("[data-fallback]");
+      if (!item) return;
+      const identifier = item.getAttribute("data-fallback");
+      if (event.target.getAttribute("data-field") === "provider") {
+        syncFallbackProvider(identifier);
+        refreshTranslateModels({ identifier: identifier });
+      } else if (
+        event.target.getAttribute("data-field") === "base_url" ||
+        event.target.getAttribute("data-field") === "model"
+      ) {
+        syncFallback(identifier);
+      }
+    });
+    $("#translate-add-fallback").addEventListener("click", addFallback);
+    $("#translate-load-models").addEventListener("click", () => {
+      refreshTranslateModels();
+    });
+    $("#translate-base-url").addEventListener("change", autoLoadTranslateModels);
+    $("#translate-model").addEventListener("change", autoLoadTranslateModels);
 
     $("#translate-save-settings").addEventListener("click", saveTranslateSettings);
     $("#translate-clear-key").addEventListener("click", clearTranslateKey);
@@ -2020,6 +2594,11 @@
         openFolder(folderButton.dataset.openFolder);
         return;
       }
+      const modelButton = event.target.closest("[data-model-install]");
+      if (modelButton) {
+        installModel(modelButton.dataset.modelInstall);
+        return;
+      }
       const browseButton = event.target.closest("[data-browse]");
       if (browseButton) {
         browseField(browseButton.dataset.browse);
@@ -2061,7 +2640,8 @@
       }
     });
 
-    $("#models-refresh").addEventListener("click", refreshModels);
+    $("#models-refresh").addEventListener("click", () => refreshModels());
+    $("#models-check").addEventListener("click", checkModelUpdates);
     $("#history-refresh").addEventListener("click", loadHistory);
     $("#history-clear").addEventListener("click", clearHistory);
     $("#history-list").addEventListener("click", (event) => {

@@ -238,8 +238,9 @@
             <select id="translate-provider-select"></select>
           </label>
           <label class="field">
-            <span class="field-label">مدل</span>
-            <input type="text" id="translate-model" dir="ltr" autocomplete="off" spellcheck="false">
+            <span class="field-label">مدل <small class="muted" id="translate-models-state"></small></span>
+            <input type="text" id="translate-model" list="translate-models" dir="ltr" autocomplete="off" spellcheck="false">
+            <datalist id="translate-models"></datalist>
           </label>
         </div>
         <label class="field">
@@ -268,6 +269,19 @@
             <input type="range" id="translate-tts-speed" min="0.6" max="1.6" step="0.05" value="1">
           </label>
         </div>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">زمان انتظار پاسخ (ثانیه)</span>
+            <input type="number" id="translate-timeout" min="5" max="300" step="5" value="60">
+          </label>
+          <div class="field">
+            <span class="field-label">فهرست مدل‌های provider</span>
+            <div class="input-row">
+              <button type="button" class="btn ghost small" id="translate-load-models">دریافت خودکار مدل‌ها</button>
+            </div>
+            <p class="hint" id="translate-models-hint"></p>
+          </div>
+        </div>
         <div class="provider-actions">
           <button type="button" class="btn primary small" id="translate-save-settings">ذخیرهٔ تنظیمات</button>
           <button type="button" class="btn ghost small" id="translate-test">تست اتصال</button>
@@ -278,6 +292,17 @@
         <div class="hint" id="translate-tts-hint"></div>
         <div class="hint" id="translate-provider-hint"></div>
         <div class="status-line" id="translate-settings-status"></div>
+
+        <div class="fallback-block">
+          <div class="fallback-head">
+            <div>
+              <span class="field-label">زنجیرهٔ جایگزین (fallback chain)</span>
+              <p class="hint">اگر provider اصلی خطا داد، به‌ترتیب این‌ها امتحان می‌شوند. کلید هر مورد جداگانه در Credential Manager ذخیره می‌شود.</p>
+            </div>
+            <button type="button" class="btn ghost small" id="translate-add-fallback">افزودن provider</button>
+          </div>
+          <div class="fallback-list" id="translate-fallbacks"></div>
+        </div>
       </div>
 
       <div class="card translate-work">
@@ -325,9 +350,16 @@
       <div class="section-head">
         <div>
           <h2>مدل‌ها و فایل‌های محلی</h2>
-          <p>این صفحه فقط می‌خواند؛ حذف یا دانلود خودکار مدل هنوز فعال نیست.</p>
+          <p>نصب، بررسی بروزرسانی و دانلود مستقیم مدل‌ها؛ دانلود فقط با دکمه شروع می‌شود و ادامه‌پذیر است.</p>
         </div>
-        <button class="btn ghost" id="models-refresh">بررسی مجدد</button>
+        <div class="model-head-actions">
+          <button class="btn ghost" id="models-check">بررسی بروزرسانی</button>
+          <button class="btn ghost" id="models-refresh">بررسی مجدد</button>
+        </div>
+      </div>
+      <div class="model-progress" id="model-progress" hidden>
+        <div class="model-progress-text" id="model-progress-text"></div>
+        <div class="model-progress-bar"><span id="model-progress-fill"></span></div>
       </div>
       <div class="grid three" id="model-cards"></div>
       <div class="card note-card">

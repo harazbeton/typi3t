@@ -58,11 +58,13 @@ from .translate import (
     list_voices,
     probe_provider,
     provider_options,
+    provider_models,
     prune_tts,
     settings_from_payload,
     translate_text,
     tts_to_wav,
 )
+from . import models as model_files
 from . import tts as tts_engines
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -485,6 +487,8 @@ class WebShell:
             return self._send_json(http, 400, {"ok": False, "error": str(exc)})
         except tts_engines.TTSError as exc:
             return self._send_json(http, 400, {"ok": False, "error": str(exc)})
+        except model_files.ModelError as exc:
+            return self._send_json(http, 400, {"ok": False, "error": str(exc)})
         except ConfigError as exc:
             return self._send_json(http, 400, {"ok": False, "error": str(exc)})
         except CaptureError as exc:
@@ -728,6 +732,10 @@ class WebShell:
                 return self._send_json(http, 200, self._devices_payload())
             if path == "/api/models":
                 return self._send_json(http, 200, self._models_payload())
+            if path == "/api/models/job":
+                return self._send_json(
+                    http, 200, {"ok": True, "job": model_files.job_snapshot()}
+                )
             if path == "/api/history":
                 return self._send_json(
                     http, 200, {"ok": True, "entries": load_entries()}
@@ -774,6 +782,10 @@ class WebShell:
         if path == "/api/browse":
             chosen = pick_folder(str(payload.get("initial") or ""))
             return self._send_json(http, 200, {"ok": True, "path": chosen})
+        if path == "/api/models/check":
+            return self._send_json(http, 200, self._model_check(payload))
+        if path == "/api/models/install":
+            return self._send_json(http, 200, self._model_install(payload))
         if path == "/api/open-folder":
             return self._send_json(http, 200, self._open_folder(payload))
         if path == "/api/studio/transcribe":
@@ -799,6 +811,10 @@ class WebShell:
             return self._send_json(http, 200, self._translate_run(payload))
         if path == "/api/translate/test":
             return self._send_json(http, 200, self._translate_test(payload))
+        if path == "/api/translate/models":
+            return self._send_json(http, 200, self._translate_models(payload))
+        if path == "/api/translate/key":
+            return self._send_json(http, 200, self._translate_key(payload))
         if path == "/api/translate/voices":
             return self._send_json(
                 http,
@@ -883,6 +899,7 @@ class WebShell:
         # Validate the new endpoint/model first so a rejected form never
         # touches the stored key.
         settings = settings_from_payload(payload, self.translate.settings)
+        self.translate.settings = settings
         if payload.get("clear_key"):
             self.translate.clear_key()
         key = str(payload.get("api_key") or "").strip()
@@ -890,9 +907,77 @@ class WebShell:
             if len(key) > 500:
                 raise TranslateError("کلید API بیش از حد بلند است.")
             self.translate.write_key(key)
-        self.translate.settings = settings
+        fallback_keys = payload.get("fallback_keys")
+        if isinstance(fallback_keys, dict):
+            for identifier, value in fallback_keys.items():
+                identifier = str(identifier or "")
+                if not value or self.translate.fallback(identifier) is None:
+                    continue
+                text = str(value).strip()
+                if len(text) > 500:
+                    raise TranslateError("کلید API بیش از حد بلند است.")
+                if text:
+                    self.translate.write_key(text, identifier)
+        clear_ids = payload.get("clear_fallback_keys")
+        if isinstance(clear_ids, list):
+            for identifier in clear_ids:
+                self.translate.clear_fallback_key(str(identifier))
         self.translate.save()
         return {"ok": True, "settings": self.translate.payload()}
+
+    def _translate_key(self, payload: dict) -> dict:
+        identifier = str(payload.get("id") or "").strip()
+        if identifier and self.translate.fallback(identifier) is None:
+            raise TranslateError("provider جایگزین پیدا نشد.")
+        if payload.get("clear"):
+            return {
+                "ok": True,
+                "cleared": self.translate.clear_key(identifier),
+                "settings": self.translate.payload(),
+            }
+        key = str(payload.get("api_key") or "").strip()
+        if not key:
+            raise TranslateError("کلید خالی است.")
+        if len(key) > 500:
+            raise TranslateError("کلید API بیش از حد بلند است.")
+        self.translate.write_key(key, identifier)
+        return {"ok": True, "settings": self.translate.payload()}
+
+    def _translate_models(self, payload: dict) -> dict:
+        current = self.translate.settings
+        identifier = str(payload.get("id") or "").strip()
+        fallback = self.translate.fallback(identifier) if identifier else None
+        if identifier and fallback is None:
+            raise TranslateError("provider جایگزین پیدا نشد.")
+        base_url = str(
+            payload.get("base_url")
+            or (fallback.base_url if fallback else current.base_url)
+        )
+        model = str(
+            payload.get("model")
+            or (fallback.model if fallback else current.model)
+        )
+        provider = str(
+            payload.get("provider")
+            or (fallback.provider if fallback else current.provider)
+        )
+        settings = settings_from_payload(
+            {
+                "provider": provider,
+                "base_url": base_url,
+                "model": model,
+                "source": current.source,
+                "target": current.target,
+                "voice": current.voice,
+                "timeout": current.timeout,
+            },
+            current,
+        )
+        key = str(payload.get("api_key") or "").strip()
+        if not key:
+            key = self.translate.read_key(identifier)
+        models = provider_models(settings, key)
+        return {"ok": True, "models": models, "count": len(models)}
 
     def _translate_run(self, payload: dict) -> dict:
         text = str(payload.get("text") or "")
@@ -909,7 +994,12 @@ class WebShell:
             },
             current,
         )
-        result = translate_text(text, settings, self.translate.read_key())
+        result = translate_text(
+            text,
+            settings,
+            self.translate.read_key(),
+            store=self.translate,
+        )
         # Remember the language pair; saving is cheap and keeps the page
         # consistent after a restart.
         if (
@@ -923,11 +1013,21 @@ class WebShell:
 
     def _translate_test(self, payload: dict) -> dict:
         current = self.translate.settings
+        identifier = str(payload.get("id") or "").strip()
+        fallback = self.translate.fallback(identifier) if identifier else None
+        if identifier and fallback is None:
+            raise TranslateError("provider جایگزین پیدا نشد.")
         settings = settings_from_payload(
             {
-                "provider": payload.get("provider", current.provider),
-                "base_url": payload.get("base_url", current.base_url),
-                "model": payload.get("model", current.model),
+                "provider": payload.get(
+                    "provider", fallback.provider if fallback else current.provider
+                ),
+                "base_url": payload.get(
+                    "base_url", fallback.base_url if fallback else current.base_url
+                ),
+                "model": payload.get(
+                    "model", fallback.model if fallback else current.model
+                ),
                 "source": current.source,
                 "target": current.target,
                 "voice": current.voice,
@@ -935,7 +1035,10 @@ class WebShell:
             current,
         )
         # A key typed into the form but not saved yet should still be testable.
-        key = str(payload.get("api_key") or "").strip() or self.translate.read_key()
+        key = (
+            str(payload.get("api_key") or "").strip()
+            or self.translate.read_key(identifier)
+        )
         return {"ok": True, **probe_provider(settings, key)}
 
     def _translate_tts(self, payload: dict) -> dict:
@@ -1043,7 +1146,51 @@ class WebShell:
                 Path(tinyasr) if tinyasr else None, launcher.valid_tinyasr_dir
             ),
             "diarization": _dir_info(diarization_dir(), _diarization_ok),
+            "meta": {
+                "shenava": {
+                    "title": model_files.SHENAVA["title"],
+                    "license": model_files.SHENAVA["license"],
+                    "files": list(model_files.SHENAVA["files"]),
+                },
+                "tinyasr": {
+                    "title": model_files.TINYASR["title"],
+                    "license": model_files.TINYASR["license"],
+                    "files": list(model_files.TINYASR["files"]),
+                },
+                "diarization": {
+                    "title": model_files.DIARIZATION["title"],
+                    "license": model_files.DIARIZATION["license"],
+                    "files": list(model_files.DIARIZATION["files"]),
+                },
+            },
+            "job": model_files.job_snapshot(),
         }
+
+    def _model_target(self, kind: str) -> Path:
+        config = self._config()
+        if kind == "shenava":
+            return Path(guessed_model_dir(config))
+        if kind == "tinyasr":
+            return Path(guessed_tinyasr_dir(config))
+        if kind == "diarization":
+            return diarization_dir()
+        raise model_files.ModelError("مدل ناشناخته: %s" % kind)
+
+    def _model_check(self, payload: dict) -> dict:
+        kinds = payload.get("kinds")
+        if not isinstance(kinds, list) or not kinds:
+            kinds = ["shenava", "tinyasr", "diarization"]
+        results = {}
+        for kind in kinds:
+            name = model_files.assert_kind(str(kind))
+            results[name] = model_files.check(name, self._model_target(name))
+        return {"ok": True, "updates": results}
+
+    def _model_install(self, payload: dict) -> dict:
+        kind = model_files.assert_kind(str(payload.get("kind") or ""))
+        target = self._model_target(kind)
+        job = model_files.start_install(kind, target)
+        return {"ok": True, "job": job, "path": str(target)}
 
     # -- actions ---------------------------------------------------------
 

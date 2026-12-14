@@ -24,7 +24,7 @@ def polish_text(
     text: str,
     store=None,
     instruction: str = "",
-    timeout: float = 30.0,
+    timeout: float = 60.0,
 ) -> str:
     """Return the polished transcript; raises :class:`PolishError` on failure."""
     cleaned = (text or "").strip()
@@ -33,25 +33,21 @@ def polish_text(
     if len(cleaned) > MAX_POLISH_CHARS:
         raise PolishError("متن برای اصلاح بیش از حد بلند است.")
 
-    from .translate import TranslateError, TranslateStore, complete_text
+    from .translate import TranslateError, TranslateStore, complete_with_fallback
 
     if store is None:
         store = TranslateStore()
     settings = store.settings
     if not settings.model:
         raise PolishError("مدل provider در صفحهٔ ترجمه تنظیم نشده است.")
-    try:
-        api_key = store.read_key()
-    except TranslateError:
-        api_key = ""
 
     system = (instruction or "").strip() or DEFAULT_INSTRUCTION
     try:
-        result = complete_text(
+        result = complete_with_fallback(
             system,
             cleaned,
             settings,
-            api_key=api_key,
+            store=store,
             action="اصلاح متن",
             temperature=0.1,
             timeout=timeout,

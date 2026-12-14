@@ -176,7 +176,7 @@ class SettingsTests(unittest.TestCase):
 
     def test_timeout_is_clamped(self):
         self.assertEqual(settings_from_payload({"timeout": 1}).timeout, 5.0)
-        self.assertEqual(settings_from_payload({"timeout": 900}).timeout, 120.0)
+        self.assertEqual(settings_from_payload({"timeout": 900}).timeout, 300.0)
 
     def test_tts_engine_and_speed_are_validated(self):
         settings = settings_from_payload({"tts_engine": "ava", "tts_speed": 9})
@@ -300,6 +300,83 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(TranslateError) as caught:
             translate_text("سلام", settings)
         self.assertIn("اتصال", str(caught.exception))
+
+    def test_gemini_native_url_is_normalized(self):
+        settings = settings_from_payload(
+            {
+                "provider": "gemini",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta",
+                "model": "models/gemini-3.8-flash",
+            }
+        )
+        self.assertEqual(
+            settings.base_url,
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+        self.assertEqual(settings.model, "gemini-3.8-flash")
+        self.assertTrue(
+            tr.chat_endpoint(settings).endswith("/v1beta/openai/chat/completions")
+        )
+
+    def test_fallback_chain_is_used_when_primary_fails(self):
+        settings = self.settings(
+            base_url="http://127.0.0.1:1/v1",
+            fallbacks=[
+                {
+                    "provider": "custom",
+                    "base_url": self.provider.base_url,
+                    "model": "fake",
+                }
+            ],
+        )
+        result = translate_text("سلام", settings)
+        self.assertEqual(result["translation"], "EN: سلام")
+        self.assertTrue(result["fallbacks_used"])
+        self.assertEqual(result["attempts"], 2)
+        self.assertEqual(result["model"], "fake")
+
+    def test_fallbacks_are_limited_and_keep_saved_ids(self):
+        with self.assertRaises(TranslateError):
+            settings_from_payload(
+                {
+                    "fallbacks": [
+                        {"provider": "custom", "base_url": self.provider.base_url, "model": "m"}
+                        for _ in range(tr.MAX_FALLBACKS + 1)
+                    ]
+                }
+            )
+        settings = settings_from_payload(
+            {
+                "fallbacks": [
+                    {"id": "keep-me", "provider": "custom", "base_url": self.provider.base_url, "model": "m"}
+                ]
+            }
+        )
+        self.assertEqual(settings.fallbacks[0].id, "keep-me")
+
+    def test_fallback_entry_key_is_used_per_entry(self):
+        class Store:
+            def __init__(self):
+                self.seen = []
+
+            def read_key(self, identifier=""):
+                self.seen.append(identifier)
+                return "fallback-key" if identifier else "primary-key"
+
+        store = Store()
+        settings = self.settings(
+            fallbacks=[
+                {
+                    "id": "second",
+                    "provider": "custom",
+                    "base_url": self.provider.base_url,
+                    "model": "fake",
+                }
+            ]
+        )
+        entries = tr.provider_entries(settings, store)
+        self.assertEqual([key for _, key, _ in entries], ["primary-key", "fallback-key"])
+        self.assertEqual(store.seen, ["", "second"])
 
 
 class CredentialTests(unittest.TestCase):
@@ -498,6 +575,68 @@ class TranslateWebTests(unittest.TestCase):
         )
         self.assertFalse(cleared["settings"]["has_key"])
         self.assertNotIn(tr.KEY_NAME, self.keys)
+
+    def test_fallback_entries_and_keys_round_trip(self):
+        payload = self.settings_payload(
+            fallbacks=[
+                {
+                    "provider": "ollama",
+                    "base_url": "http://127.0.0.1:11434/v1",
+                    "model": "qwen2.5",
+                }
+            ]
+        )
+        saved = self.json_post("/api/translate/settings", payload)
+        entries = saved["settings"]["fallbacks"]
+        self.assertEqual(len(entries), 1)
+        self.assertFalse(entries[0]["has_key"])
+        identifier = entries[0]["id"]
+        self.assertTrue(identifier)
+
+        second = dict(payload)
+        second["fallbacks"] = [dict(entries[0], has_key=False)]
+        second["fallback_keys"] = {identifier: "fallback-secret"}
+        saved = self.json_post("/api/translate/settings", second)
+        self.assertEqual(saved["settings"]["fallbacks"][0]["id"], identifier)
+        self.assertTrue(saved["settings"]["fallbacks"][0]["has_key"])
+        self.assertEqual(
+            self.keys.get("translate-api-key-" + identifier), "fallback-secret"
+        )
+        self.assertNotIn("fallback-secret", json.dumps(saved))
+
+        # A reload keeps the id so the stored key stays reachable.
+        again = json.loads(
+            self.get("/api/translate/settings").read().decode("utf-8")
+        )
+        self.assertEqual(again["settings"]["fallbacks"][0]["id"], identifier)
+        self.assertTrue(again["settings"]["fallbacks"][0]["has_key"])
+
+        cleared = self.json_post("/api/translate/key", {"id": identifier, "clear": True})
+        self.assertFalse(cleared["settings"]["fallbacks"][0]["has_key"])
+        self.assertNotIn("translate-api-key-" + identifier, self.keys)
+
+    def test_models_and_test_return_ids_for_the_ui(self):
+        data = self.json_post("/api/translate/models", self.settings_payload())
+        self.assertEqual(data["count"], 2)
+        self.assertIn("fake-1", data["models"])
+        probe = self.json_post("/api/translate/test", self.settings_payload())
+        self.assertEqual(probe["models"], 2)
+        self.assertIn("fake-2", probe["model_ids"])
+
+    def test_native_gemini_url_is_repaired_by_the_server(self):
+        data = self.json_post(
+            "/api/translate/settings",
+            {
+                "provider": "custom",
+                "base_url": "https://generativelanguage.googleapis.com/v1beta",
+                "model": "models/gemini-3.8-flash",
+            },
+        )
+        self.assertEqual(
+            data["settings"]["base_url"],
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+        )
+        self.assertEqual(data["settings"]["model"], "gemini-3.8-flash")
 
     def test_probe_and_voices(self):
         tested = self.json_post(

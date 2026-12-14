@@ -18,7 +18,8 @@ import subprocess
 import tempfile
 import urllib.error
 import urllib.request
-from dataclasses import asdict, dataclass
+import uuid
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -31,6 +32,8 @@ MAX_CHUNK_CHARS = 3_500
 TTS_MAX_CHARS = 20_000
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TTS_ENGINES = ("sapi", "piper", "ava")
+MAX_FALLBACKS = 5
+KEY_PROVIDERS = ("openai", "gemini")
 
 LANGUAGES: dict[str, str] = {
     "auto": "تشخیص خودکار",
@@ -65,6 +68,12 @@ PROVIDERS: dict[str, dict[str, str]] = {
         "model": "gpt-4o-mini",
         "hint": "هر سرویسی که /v1/chat/completions دارد؛ کلید در Credential Manager.",
     },
+    "gemini": {
+        "label": "Google Gemini (OpenAI-compatible)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-3.1-flash-lite",
+        "hint": "کلید Google AI Studio؛ مسیر باید /v1beta/openai باشد (خودکار اصلاح می‌شود). مدل‌های سنگین ممکن است بیش از ۶۰ ثانیه طول بکشند.",
+    },
     "ollama": {
         "label": "Ollama محلی",
         "base_url": "http://127.0.0.1:11434/v1",
@@ -85,6 +94,23 @@ class TranslateError(RuntimeError):
 
 
 @dataclass
+class FallbackProvider:
+    """One extra endpoint tried when the primary provider fails."""
+
+    id: str
+    provider: str
+    base_url: str
+    model: str
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _new_fallback_id() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+@dataclass
 class TranslateSettings:
     provider: str = "openai"
     base_url: str = PROVIDERS["openai"]["base_url"]
@@ -95,6 +121,7 @@ class TranslateSettings:
     tts_engine: str = "sapi"
     tts_speed: float = 1.0
     timeout: float = 60.0
+    fallbacks: list[FallbackProvider] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -120,8 +147,29 @@ def provider_options() -> list[dict]:
 # -- settings --------------------------------------------------------------
 
 
-def _clean_url(value: str) -> str:
+def normalize_base_url(value: str) -> str:
+    """Fix the well-known Gemini mistake (native path instead of /openai)."""
     url = str(value or "").strip().rstrip("/")
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if host == "generativelanguage.googleapis.com":
+        path = parsed.path.rstrip("/")
+        if path.endswith("/chat/completions"):
+            path = path[: -len("/chat/completions")]
+        if not path.endswith("/openai"):
+            return "https://generativelanguage.googleapis.com/v1beta/openai"
+    return url
+
+
+def normalize_model(value: str) -> str:
+    model = str(value or "").strip()
+    if model.startswith("models/"):
+        model = model[len("models/") :]
+    return model
+
+
+def _clean_url(value: str) -> str:
+    url = normalize_base_url(value)
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise TranslateError(
@@ -129,6 +177,33 @@ def _clean_url(value: str) -> str:
             "https://api.openai.com/v1)."
         )
     return url
+
+
+def _fallback_from_payload(item: dict) -> FallbackProvider:
+    if not isinstance(item, dict):
+        raise TranslateError("ورودی زنجیرهٔ جایگزین نامعتبر است.")
+    provider = str(item.get("provider") or "openai")
+    if provider not in PROVIDERS:
+        raise TranslateError("provider جایگزین نامعتبر است: %s" % provider)
+    base_url = _clean_url(
+        item.get("base_url") or PROVIDERS[provider]["base_url"]
+    )
+    model = normalize_model(str(item.get("model") or ""))
+    if not model:
+        raise TranslateError("مدل provider جایگزین را وارد کن.")
+    if len(model) > 120:
+        raise TranslateError("نام مدل جایگزین بیش از حد بلند است.")
+    wanted = str(item.get("id") or "").strip().lower()
+    # Keep a saved id stable, because its API key is stored under that name.
+    identifier = (
+        wanted if re.fullmatch(r"[a-z0-9-]{1,40}", wanted) else _new_fallback_id()
+    )
+    return FallbackProvider(
+        id=identifier,
+        provider=provider,
+        base_url=base_url,
+        model=model,
+    )
 
 
 def settings_from_payload(
@@ -140,7 +215,7 @@ def settings_from_payload(
     if provider not in PROVIDERS:
         raise TranslateError("provider نامعتبر است: %s" % provider)
     base_url = _clean_url(payload.get("base_url", current.base_url))
-    model = str(payload.get("model", current.model) or "").strip()
+    model = normalize_model(str(payload.get("model", current.model) or ""))
     if not model:
         raise TranslateError("نام مدل را وارد کن (مثلاً gpt-4o-mini).")
     if len(model) > 120:
@@ -166,7 +241,23 @@ def settings_from_payload(
         timeout = float(payload.get("timeout", current.timeout) or 60)
     except (TypeError, ValueError) as exc:
         raise TranslateError("زمان انتظار باید عدد باشد.") from exc
-    timeout = min(120.0, max(5.0, timeout))
+    timeout = min(300.0, max(5.0, timeout))
+
+    fallbacks = current.fallbacks
+    if "fallbacks" in payload:
+        raw = payload.get("fallbacks")
+        if raw is None:
+            raw = []
+        if not isinstance(raw, list):
+            raise TranslateError("زنجیرهٔ جایگزین باید فهرست باشد.")
+        if len(raw) > MAX_FALLBACKS:
+            raise TranslateError(
+                "حداکثر %d provider جایگزین مجاز است." % MAX_FALLBACKS
+            )
+        fallbacks = [
+            _fallback_from_payload(item) for item in raw
+        ]
+
     return TranslateSettings(
         provider=provider,
         base_url=base_url,
@@ -177,6 +268,7 @@ def settings_from_payload(
         tts_engine=tts_engine,
         tts_speed=tts_speed,
         timeout=timeout,
+        fallbacks=fallbacks,
     )
 
 
@@ -234,33 +326,58 @@ class TranslateStore:
 
     # -- key --------------------------------------------------------------
 
-    def has_key(self) -> bool:
+    @staticmethod
+    def key_name(identifier: str = "") -> str:
+        identifier = str(identifier or "").strip()
+        return KEY_NAME if not identifier else KEY_NAME + "-" + identifier
+
+    def has_key(self, identifier: str = "") -> bool:
         try:
-            return bool(read_secret(KEY_NAME))
+            return bool(read_secret(self.key_name(identifier)))
         except CredentialError:
             return False
 
-    def read_key(self) -> str:
+    def read_key(self, identifier: str = "") -> str:
         try:
-            return read_secret(KEY_NAME) or ""
+            return read_secret(self.key_name(identifier)) or ""
         except CredentialError as exc:
             raise TranslateError(str(exc)) from exc
 
-    def write_key(self, value: str) -> None:
+    def write_key(self, value: str, identifier: str = "") -> None:
         try:
-            write_secret(KEY_NAME, value)
+            write_secret(self.key_name(identifier), value)
         except CredentialError as exc:
             raise TranslateError(str(exc)) from exc
 
-    def clear_key(self) -> bool:
+    def clear_key(self, identifier: str = "") -> bool:
         try:
-            return delete_secret(KEY_NAME)
+            return delete_secret(self.key_name(identifier))
         except CredentialError as exc:
             raise TranslateError(str(exc)) from exc
+
+    def clear_fallback_key(self, identifier: str) -> bool:
+        """Delete a fallback key even after its entry was removed from the chain."""
+        text = str(identifier or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9-]{1,40}", text):
+            return False
+        return self.clear_key(text)
+
+    def fallback(self, identifier: str) -> FallbackProvider | None:
+        wanted = str(identifier or "").strip()
+        for entry in self.settings.fallbacks:
+            if entry.id == wanted:
+                return entry
+        return None
 
     def payload(self) -> dict:
         data = self.settings.to_dict()
         data["has_key"] = self.has_key()
+        fallbacks = []
+        for entry in self.settings.fallbacks:
+            item = entry.to_dict()
+            item["has_key"] = self.has_key(entry.id)
+            fallbacks.append(item)
+        data["fallbacks"] = fallbacks
         return data
 
 
@@ -340,13 +457,17 @@ def _http_message(exc: urllib.error.HTTPError, action: str) -> str:
     code = int(getattr(exc, "code", 0) or 0)
     detail = _error_detail(exc)
     if code in (401, 403):
-        return "کلید API پذیرفته نشد (HTTP %d).%s" % (
+        return "کلید API پذیرفته نشد (HTTP %d).%s%s" % (
             code,
             " " + detail if detail else "",
+            " برای Gemini آدرس پایه باید …/v1beta/openai باشد؛ کلید Google AI Studio را "
+            "با provider=gemini ذخیره کن.",
         )
     if code == 404:
         return (
-            "آدرس یا مدل پیدا نشد (HTTP 404)؛ base_url و model را بررسی کن.%s"
+            "آدرس یا مدل پیدا نشد (HTTP 404)؛ base_url و model را بررسی کن. "
+            "برای Gemini آدرس درست https://generativelanguage.googleapis.com/v1beta/openai "
+            "است.%s"
             % (" " + detail if detail else "")
         )
     if code == 429:
@@ -391,7 +512,11 @@ def _request(
             "بررسی کن." % reason
         ) from exc
     except TimeoutError as exc:
-        raise TranslateError("پاسخی از سرور ترجمه نرسید (timeout).") from exc
+        raise TranslateError(
+            "پاسخی از سرور ترجمه نرسید (timeout). اگر مدل سنگین است، "
+            "زمان انتظار (timeout) را در تنظیمات بیشتر کن یا مدل سریع‌تری "
+            "انتخاب کن."
+        ) from exc
     try:
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
@@ -504,10 +629,140 @@ def complete_text(
     return text
 
 
+def _provider_settings(
+    settings: TranslateSettings,
+    provider: str,
+    base_url: str,
+    model: str,
+) -> TranslateSettings:
+    return replace(
+        settings,
+        provider=provider,
+        base_url=base_url,
+        model=model,
+        fallbacks=[],
+    )
+
+
+def _entry_key(store, identifier: str, explicit: str = "") -> str:
+    if explicit:
+        return explicit
+    if store is None:
+        return ""
+    try:
+        return store.read_key(identifier) or ""
+    except TranslateError:
+        return ""
+
+
+def provider_entries(
+    settings: TranslateSettings,
+    store=None,
+    api_key: str = "",
+) -> list[tuple[TranslateSettings, str, str]]:
+    """Primary endpoint first, then each fallback, with its own key."""
+    entries = [
+        (
+            _provider_settings(
+                settings, settings.provider, settings.base_url, settings.model
+            ),
+            _entry_key(store, "", api_key),
+            settings.provider,
+        )
+    ]
+    for fallback in settings.fallbacks:
+        entries.append(
+            (
+                _provider_settings(
+                    settings,
+                    fallback.provider,
+                    fallback.base_url,
+                    fallback.model,
+                ),
+                _entry_key(store, fallback.id),
+                fallback.provider,
+            )
+        )
+    return entries
+
+
+def _translate_chunk_chain(
+    chunk: str,
+    entries: list[tuple[TranslateSettings, str, str]],
+    start: int = 0,
+) -> tuple[str, int]:
+    errors: list[str] = []
+    order = list(range(start, len(entries))) + list(range(0, start))
+    for index in order:
+        candidate, key, label = entries[index]
+        try:
+            return _translate_chunk(chunk, candidate, key), index
+        except TranslateError as exc:
+            errors.append("%s/%s: %s" % (label, candidate.model, exc))
+    raise TranslateError(
+        "همهٔ providerها ناموفق بودند:\n- " + "\n- ".join(errors)
+    )
+
+
+def complete_with_fallback(
+    system: str,
+    user: str,
+    settings: TranslateSettings,
+    store=None,
+    api_key: str = "",
+    action: str = "درخواست",
+    temperature: float = 0.2,
+    timeout: float | None = None,
+) -> str:
+    """Run one completion, walking the fallback chain on provider errors."""
+    errors: list[str] = []
+    for candidate, key, label in provider_entries(settings, store, api_key):
+        try:
+            return complete_text(
+                system,
+                user,
+                candidate,
+                api_key=key,
+                action=action,
+                temperature=temperature,
+                timeout=timeout,
+            )
+        except TranslateError as exc:
+            errors.append("%s/%s: %s" % (label, candidate.model, exc))
+    raise TranslateError(
+        "هیچ providerی پاسخ نداد:\n- " + "\n- ".join(errors)
+    )
+
+
+def provider_models(settings: TranslateSettings, api_key: str = "") -> list[str]:
+    """Ask the provider for its model ids (used by the settings UI)."""
+    if settings.provider in KEY_PROVIDERS and not api_key:
+        raise TranslateError("برای دریافت مدل‌ها اول کلید API را ذخیره کن.")
+    data = _request(
+        models_endpoint(settings),
+        api_key=api_key,
+        timeout=min(settings.timeout, 30.0),
+        action="دریافت فهرست مدل‌ها",
+    )
+    models = data.get("data")
+    if not isinstance(models, list):
+        models = data.get("models")
+    ids: list[str] = []
+    for item in models if isinstance(models, list) else []:
+        if isinstance(item, dict):
+            value = item.get("id") or item.get("name")
+        else:
+            value = item
+        if isinstance(value, str) and value.strip():
+            ids.append(normalize_model(value))
+    return sorted(set(ids))
+
+
 def translate_text(
     text: str,
     settings: TranslateSettings,
     api_key: str = "",
+    store=None,
 ) -> dict:
     """Translate ``text`` in chunks; return the text plus chunk count."""
     cleaned = (text or "").strip()
@@ -518,7 +773,11 @@ def translate_text(
             "متن بیش از %d نویسه است؛ آن را کوتاه‌تر کن."
             % MAX_TEXT_CHARS
         )
-    if settings.provider == "openai" and not api_key:
+    if (
+        settings.provider in KEY_PROVIDERS
+        and not api_key
+        and store is None
+    ):
         raise TranslateError(
             "کلید API ذخیره نشده؛ در تنظیمات ترجمه آن را وارد و ذخیره کن."
         )
@@ -530,33 +789,51 @@ def translate_text(
             "model": settings.model,
         }
 
+    entries = provider_entries(settings, store, api_key)
     chunks = chunk_text(cleaned)
-    results = [_translate_chunk(chunk, settings, api_key) for chunk in chunks]
+    active = 0
+    results: list[str] = []
+    for chunk in chunks:
+        translated, active = _translate_chunk_chain(chunk, entries, active)
+        results.append(translated)
+    used = entries[active][0]
     return {
         "translation": "\n\n".join(results),
         "chunks": len(chunks),
-        "provider": settings.provider,
-        "model": settings.model,
+        "provider": used.provider,
+        "model": used.model,
+        "fallbacks_used": active > 0,
+        "attempts": len(entries),
     }
 
 
 def probe_provider(settings: TranslateSettings, api_key: str = "") -> dict:
     """Check that the endpoint answers ``/models`` with the current key."""
-    if settings.provider == "openai" and not api_key:
-        raise TranslateError(
-            "برای تست، اول کلید API را ذخیره کن."
-        )
+    if settings.provider in KEY_PROVIDERS and not api_key:
+        raise TranslateError("برای تست، اول کلید API را ذخیره کن.")
     data = _request(
         models_endpoint(settings),
         api_key=api_key,
-        timeout=min(settings.timeout, 20.0),
+        timeout=min(settings.timeout, 30.0),
         action="تست اتصال",
     )
     models = data.get("data")
     if not isinstance(models, list):
         models = data.get("models")
-    count = len(models) if isinstance(models, list) else 0
-    return {"ok": True, "models": count, "endpoint": models_endpoint(settings)}
+    ids: list[str] = []
+    for item in models if isinstance(models, list) else []:
+        if isinstance(item, dict):
+            value = item.get("id") or item.get("name")
+        else:
+            value = item
+        if isinstance(value, str) and value.strip():
+            ids.append(normalize_model(value))
+    return {
+        "ok": True,
+        "models": len(ids),
+        "model_ids": sorted(set(ids)),
+        "endpoint": models_endpoint(settings),
+    }
 
 
 # -- Windows SAPI speech ---------------------------------------------------

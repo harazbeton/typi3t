@@ -14,9 +14,11 @@ class FakeStore:
     def __init__(self, model: str = "fake-1") -> None:
         self.settings = TranslateSettings(model=model)
         self.key_calls = 0
+        self.identifiers = []
 
-    def read_key(self) -> str:
+    def read_key(self, identifier: str = "") -> str:
         self.key_calls += 1
+        self.identifiers.append(identifier)
         return "secret"
 
 

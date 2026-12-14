@@ -232,6 +232,26 @@ class WebShellTests(unittest.TestCase):
         for key in ("shenava", "tinyasr", "diarization"):
             self.assertIn(key, models)
             self.assertIn("path", models[key])
+        self.assertIn("license", models["meta"]["tinyasr"])
+        self.assertEqual(models["job"]["state"], "idle")
+
+        job = json.loads(self.get("/api/models/job").read().decode("utf-8"))
+        self.assertTrue(job["ok"])
+        self.assertIn("state", job["job"])
+
+    def test_model_check_and_install_validation(self):
+        data = json.loads(
+            self.post("/api/models/check", {"kinds": ["tinyasr"]})
+            .read()
+            .decode("utf-8")
+        )
+        self.assertTrue(data["ok"])
+        self.assertIn("tinyasr", data["updates"])
+        self.assertIn("update_available", data["updates"]["tinyasr"])
+
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post("/api/models/install", {"kind": "magic"})
+        self.assertEqual(caught.exception.code, 400)
 
     def test_check_endpoint_reports_missing_files(self):
         data = json.loads(
