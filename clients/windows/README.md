@@ -254,7 +254,7 @@ python -m typi3t_client run
 خروجی موفق:
 
 ```text
-core: 0.1.0 (capabilities: batch, dictation, assistant)
+core: 0.2.0 (capabilities: batch, dictation, assistant)
 READY hotkey=ctrl+alt+space mode=push-to-talk stream=on core=127.0.0.1:8765 inject=sendinput ui=overlay quit=ctrl+alt+shift+q
 hold the hotkey and speak; text is typed at short pauses, release to finish
 ```

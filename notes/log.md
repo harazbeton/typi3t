@@ -1194,11 +1194,28 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
   `test_sidechain_ducking_ducks_only_under_speech` (رفتار جدید + حالت ثابت)،
   لیست خروجی‌های `export_all`، فرمت ناشناخته در `test_studio.py` (`pdf`).
 - `python -m unittest discover -s tests`: **۴۷۰ تست پاس (۳ skip)**.
-- بیلد/نصب‌کنندهٔ جدید هنوز ساخته نشده؛ تست دستی GUI و نصب با کاربر است.
+- بیلد/نصب‌کنندهٔ `0.2.0` ساخته شد (جزئیات در بخش بعد)؛ تست دستی GUI و نصب با کاربر است.
 
 ### باقی‌مانده
 
 - [ ] تست دستی UI استودیو (آپلود SRT/VTT، واژه‌نامه، نشانگر کیفیت، گزینه‌های دوبله).
-- [ ] بیلد مجدد `typi3t-setup-0.1.0.exe` با ماژول‌های جدید.
+- [x] بیلد مجدد نصب‌کننده با ماژول‌های جدید → `typi3t-setup-0.2.0.exe`.
 - [ ] بررسی نهایی لایسنس `timoncool/dub-studio` (تاکنون فقط ایده استفاده شده است).
+
+### بیلد نسخهٔ ۰.۲.۰
+
+- نسخه در `pyproject.toml` (ریشه و کلاینت)، `voicecore/__init__.py`،
+  `typi3t_client/__init__.py`، پیش‌فرض `build.ps1` و `typi3t.iss` از
+  `0.1.0` به `0.2.0` رفت تا بیلدهای جدید از قبلی‌ها قابل تشخیص باشند.
+- دستور بیلد:
+  `build.ps1 -Clean -ModelDir "$env:LOCALAPPDATA\Programs\typi3t\models\shenava" -DiarizationDir ".\models\diarization" -Installer -Version 0.2.0`.
+- نتیجه: `dist\typi3t` = 629MB (شامل Shenava 437.6MB و دیاریزیشن 32.7MB؛
+  tinyasr مثل قبل همراه نیست) و
+  `dist\installer\typi3t-setup-0.2.0.exe` = 494,136,100 بایت (~۴۷۱MB).
+  SHA-256: `585B8DC8B5EBE06FEE6A6A2641E4EC5CB161172969C4EEEF1FE72A408A283342`.
+- `typi3t-core.exe --version` و `typi3t-client.exe --version` هر دو `0.2.0`
+  برگرداندند؛ assets جدید UI (واژه‌نامه/کیفیت/sidechain) داخل بسته هست.
+- نصب‌کنندهٔ قدیمی `typi3t-setup-0.1.0.exe` هنوز در `dist\installer` است؛
+  حذف نشد تا مقایسه/بازگشت ممکن بماند.
+- [ ] تست دستی نصب و اجرای `0.2.0` با کاربر.
 
