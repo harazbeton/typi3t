@@ -150,7 +150,7 @@ class ExportTests(unittest.TestCase):
 
     def test_unknown_format_is_rejected(self):
         with self.assertRaises(StudioError):
-            export_content("docx", "a.wav", self.segments)
+            export_content("pdf", "a.wav", self.segments)
 
     def test_safe_name_strips_paths(self):
         self.assertEqual(safe_name("../../etc/passwd"), "passwd.wav")

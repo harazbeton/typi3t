@@ -166,12 +166,32 @@ class DubbingMathTests(unittest.TestCase):
         self.assertAlmostEqual(float(track[-10, 0]), 0.0, places=4)
         self.assertLessEqual(float(np.max(np.abs(track))), 0.98)
 
-    def test_ducking_attenuates_the_original(self):
+    def test_sidechain_ducking_ducks_only_under_speech(self):
         np = dubbing._numpy()
         rate = dubbing.SAMPLE_RATE
-        original = np.full((rate, 2), 0.4, dtype=np.float32)
-        track = dubbing.mix_timeline([], duration=1.0, original=original, duck=0.15)
-        self.assertAlmostEqual(float(track[100, 0]), 0.4 * 0.15, places=4)
+        original = np.full((rate * 2, 2), 0.4, dtype=np.float32)
+        clip = np.ones(int(rate * 0.5), dtype=np.float32) * 0.2
+        track = dubbing.mix_timeline(
+            [{"start": 1.0, "samples": clip}],
+            duration=2.0,
+            original=original,
+            duck=0.15,
+        )
+        self.assertEqual(track.shape, (rate * 2, 2))
+        # Far from speech the original stays at full level.
+        self.assertAlmostEqual(float(track[100, 0]), 0.4, places=3)
+        # Under the speech clip it is ducked to 15% underneath the voice.
+        under = float(track[int(1.25 * rate), 0])
+        self.assertAlmostEqual(under, 0.4 * 0.15 + 0.2, places=2)
+        # Constant attenuation stays available with sidechain=False.
+        flat = dubbing.mix_timeline(
+            [],
+            duration=1.0,
+            original=np.full((rate, 2), 0.4, dtype=np.float32),
+            duck=0.15,
+            sidechain=False,
+        )
+        self.assertAlmostEqual(float(flat[100, 0]), 0.4 * 0.15, places=4)
 
     def test_write_and_read_wav_round_trip(self):
         np = dubbing._numpy()
@@ -303,12 +323,17 @@ class StudioWorkerTests(unittest.TestCase):
             sorted(
                 [
                     "talk.txt",
+                    "talk.md",
                     "talk.srt",
                     "talk.vtt",
                     "talk.json",
+                    "talk.docx",
                     "talk.translated.txt",
+                    "talk.translated.md",
                     "talk.translated.srt",
                     "talk.translated.vtt",
+                    "talk.translated.docx",
+                    "talk.bilingual.srt",
                     "talk.dub.wav",
                     "talk.dub.mp3",
                     "talk.dubbed.mp4",
@@ -316,6 +341,11 @@ class StudioWorkerTests(unittest.TestCase):
             ),
         )
         out = self.directory / "out"
+        self.assertTrue((out / "talk.docx").read_bytes().startswith(b"PK"))
+        self.assertIn("سلام", (out / "talk.md").read_text(encoding="utf-8"))
+        bilingual = (out / "talk.bilingual.srt").read_text(encoding="utf-8")
+        self.assertIn("سلام", bilingual)
+        self.assertIn("Hello", bilingual)
         self.assertIn("Hello", (out / "talk.translated.srt").read_text(encoding="utf-8"))
         self.assertIn("-->", (out / "talk.srt").read_text(encoding="utf-8"))
         payload = json.loads((out / "talk.json").read_text(encoding="utf-8"))
@@ -440,7 +470,14 @@ class StudioProWebTests(unittest.TestCase):
             timeout=10,
         )
         started = json.loads(
-            self.post("/api/studio/translate", {"id": job["id"], "target": "en"})
+            self.post(
+                "/api/studio/translate",
+                {
+                    "id": job["id"],
+                    "target": "en",
+                    "glossary": "سلام = Hi",
+                },
+            )
             .read()
             .decode("utf-8")
         )
@@ -462,7 +499,61 @@ class StudioProWebTests(unittest.TestCase):
             ["EN: سلام", "EN: دنیا"],
         )
         self.assertEqual(latest["target"], "en")
+        self.assertEqual(latest["glossary"], "سلام = Hi")
         self.assertEqual(self.shell.translate.settings.target, "en")
+
+    def test_quality_endpoint_reports_issue_counts(self):
+        wav = sample_wav(self.directory / "src.wav")
+        job = self.upload(wav, "lesson.wav")["job"]
+        response = json.loads(
+            self.post(
+                "/api/studio/quality",
+                {
+                    "id": job["id"],
+                    "segments": [
+                        {"start": 0, "end": 0.5, "text": "ا" * 80},
+                        {"start": 0.2, "end": 0.6, "text": "سلام"},
+                    ],
+                },
+            )
+            .read()
+            .decode("utf-8")
+        )
+        self.assertTrue(response["ok"])
+        report = response["report"]
+        self.assertFalse(report["ok"])
+        self.assertIn("cps_high", report["counts"])
+        self.assertIn("overlap", report["counts"])
+
+    def test_save_supports_docx_and_markdown(self):
+        wav = sample_wav(self.directory / "src.wav")
+        job = self.upload(wav, "lesson.wav")["job"]
+        segments = [
+            {"start": 0, "end": 1, "text": "سلام", "translation": "Hello"}
+        ]
+        for fmt in ("docx", "md"):
+            target = self.directory / ("sub." + fmt)
+            with mock.patch(
+                "typi3t_client.webui.server.save_file", return_value=str(target)
+            ):
+                response = json.loads(
+                    self.post(
+                        "/api/studio/save",
+                        {
+                            "id": job["id"],
+                            "format": fmt,
+                            "segments": segments,
+                        },
+                    )
+                    .read()
+                    .decode("utf-8")
+                )
+            self.assertTrue(response["ok"], response)
+            content = target.read_bytes()
+            if fmt == "docx":
+                self.assertTrue(content.startswith(b"PK"))
+            else:
+                self.assertIn("سلام", content.decode("utf-8"))
 
     def test_tools_status_and_install_guard(self):
         status = json.loads(self.get("/api/tools").read().decode("utf-8"))

@@ -910,6 +910,99 @@ def _parse_numbered(raw: str, expected: int) -> list[str]:
     return [found.get(index + 1, "") for index in range(expected)]
 
 
+def parse_glossary(value) -> list[tuple[str, str]]:
+    """Read glossary pairs from text lines, a dict or a list of pairs.
+
+    Text lines accept ``source = target``, ``source: target``, ``source -> target``
+    or ``source | target``; lines starting with ``#`` are comments.
+    """
+    pairs: list[tuple[str, str]] = []
+    if isinstance(value, dict):
+        for key, target in value.items():
+            pairs.append((str(key), str(target)))
+    elif isinstance(value, str):
+        for raw_line in value.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            for separator in ("=>", "->", "→", "=", ":", "|"):
+                if separator in line:
+                    left, right = line.split(separator, 1)
+                    break
+            else:
+                continue
+            left = left.strip()
+            right = right.strip()
+            if left and right:
+                pairs.append((left, right))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            if isinstance(item, dict):
+                left = item.get("source") or item.get("from") or ""
+                right = item.get("target") or item.get("to") or ""
+            elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                left, right = item[0], item[1]
+            else:
+                continue
+            left = str(left).strip()
+            right = str(right).strip()
+            if left and right:
+                pairs.append((left, right))
+    cleaned: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for left, right in pairs:
+        left = left.strip()[:80]
+        right = right.strip()[:80]
+        if not left or not right or left in seen:
+            continue
+        seen.add(left)
+        cleaned.append((left, right))
+        if len(cleaned) >= 200:
+            break
+    return cleaned
+
+
+def _glossary_text(value) -> str:
+    pairs = parse_glossary(value)
+    if not pairs:
+        return ""
+    return "; ".join("%s => %s" % (left, right) for left, right in pairs)[:2500]
+
+
+def _batch_system(
+    base: str,
+    *,
+    glossary: str,
+    context: str,
+    budget_map: dict[int, int],
+) -> str:
+    extras: list[str] = []
+    if glossary:
+        extras.append(
+            "Glossary (use these translations for the source terms when they "
+            "appear): " + glossary
+        )
+    if context:
+        extras.append(
+            "Context for understanding only; do not translate or repeat it: "
+            + context[:1500]
+        )
+    if budget_map:
+        budgets = ", ".join(
+            "%d: %d" % (number, chars)
+            for number, chars in sorted(budget_map.items())
+        )
+        extras.append(
+            "Approximate character budget per translated segment (number: "
+            "max characters): %s. Prefer a natural, concise wording that fits "
+            "the spoken duration, but never drop meaning or merge segments."
+            % budgets
+        )
+    if not extras:
+        return base
+    return base + " " + " ".join(extras)
+
+
 def translate_lines(
     lines: list[str],
     settings: TranslateSettings,
@@ -918,12 +1011,18 @@ def translate_lines(
     batch_size: int = 20,
     max_batch_chars: int = 6000,
     on_progress=None,
+    *,
+    budgets=None,
+    glossary=None,
+    context: str = "",
 ) -> list[str]:
     """Translate numbered subtitle lines, keeping the input order and count.
 
     Segments go out in small numbered batches (fewer requests, cheaper) and a
     missing or reordered line is retried on its own instead of shifting every
-    timestamp that follows.
+    timestamp that follows. ``budgets`` (max characters per line, usually
+    derived from the spoken duration) and ``glossary`` are passed as prompt
+    hints; existing callers that omit them get the same requests as before.
     """
     cleaned = [str(line or "").strip() for line in lines]
     if not cleaned:
@@ -934,7 +1033,7 @@ def translate_lines(
                 "یک قطعه برای ترجمه بلندتر از حد مجاز است؛ آن را کوتاه‌تر کن."
             )
     results = [""] * len(cleaned)
-    system = (
+    base_system = (
         "You are a precise subtitle translator. %s "
         "The input is a numbered list of subtitle segments. Translate every "
         "segment and keep the same numbers. Return exactly one line per segment "
@@ -946,6 +1045,13 @@ def translate_lines(
         "You are a precise translator. %s Return only the translated text, "
         "without quotes or explanations." % _line_instruction(settings)
     )
+    glossary_text = _glossary_text(glossary)
+    context_text = " ".join(str(context or "").split())[:1500]
+    budget_list = list(budgets) if isinstance(budgets, (list, tuple)) else []
+    if glossary_text:
+        single_system = _batch_system(
+            single_system, glossary=glossary_text, context=context_text, budget_map={}
+        )
 
     size = max(1, int(batch_size))
     index = 0
@@ -959,6 +1065,21 @@ def translate_lines(
             batch.append(index)
             chars += length + 8
             index += 1
+        budget_map: dict[int, int] = {}
+        for offset, line_index in enumerate(batch):
+            if line_index < len(budget_list):
+                try:
+                    value = int(budget_list[line_index] or 0)
+                except (TypeError, ValueError):
+                    value = 0
+                if value > 0:
+                    budget_map[offset + 1] = value
+        system = _batch_system(
+            base_system,
+            glossary=glossary_text,
+            context=context_text,
+            budget_map=budget_map,
+        )
         numbered = "\n".join(
             "[%d] %s" % (offset + 1, cleaned[line_index])
             for offset, line_index in enumerate(batch)

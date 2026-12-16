@@ -1027,6 +1027,7 @@
   const STUDIO_EXTENSIONS = [
     "wav", "mp3", "m4a", "ogg", "flac", "aac", "wma", "opus",
     "mp4", "mkv", "mov", "webm", "avi", "m4v", "ts",
+    "srt", "vtt",
   ];
   const STUDIO_STATUS = {
     uploaded: "آپلود شد",
@@ -1174,10 +1175,14 @@
       "#studio-upload-status",
       job.duration
         ? "فایل آماده است · " + formatClock(job.duration) +
-          (job.kind === "video" ? " · ویدئو" : "")
+          (job.kind === "video" ? " · ویدئو" : job.kind === "subtitle" ? " · زیرنویس" : "")
         : "فایل آماده است.",
       "ok"
     );
+    const glossaryBox = $("#studio-glossary");
+    if (glossaryBox && (!previous || previous.id !== job.id) && document.activeElement !== glossaryBox) {
+      glossaryBox.value = job.glossary || "";
+    }
 
     const running = job.status === "running";
     const segments = job.segments || [];
@@ -1326,7 +1331,7 @@
     if (state.studio.uploading) return;
     const extension = (String(file.name).split(".").pop() || "").toLowerCase();
     if (STUDIO_EXTENSIONS.indexOf(extension) < 0) {
-      toast("این پسوند پشتیبانی نمی‌شود؛ صوت یا ویدئوی رایج بده.", "warn");
+      toast("این پسوند پشتیبانی نمی‌شود؛ صوت، ویدئو یا زیرنویس (SRT/VTT) بده.", "warn");
       return;
     }
     if (file.size > 2 * 1024 * 1024 * 1024) {
@@ -1480,6 +1485,50 @@
     }
   }
 
+  let studioQualityTimer = null;
+  const STUDIO_QUALITY_LABELS = {
+    too_long: "خط بلند",
+    cps_high: "خوانش سریع",
+    too_short: "کوتاه",
+    too_long_duration: "زمان بلند",
+    overlap: "هم‌پوشانی",
+    bad_timing: "زمان نامعتبر",
+  };
+
+  function studioQualityLabel(report) {
+    const counts = (report && report.counts) || {};
+    const parts = Object.keys(STUDIO_QUALITY_LABELS)
+      .filter((key) => Number(counts[key] || 0) > 0)
+      .map((key) => STUDIO_QUALITY_LABELS[key] + " " + faNumber(counts[key]));
+    return parts.length ? "کیفیت زیرنویس: " + parts.join("، ") : "کیفیت زیرنویس: خوب";
+  }
+
+  function refreshStudioQuality() {
+    const box = $("#studio-quality");
+    const job = state.studio.job;
+    if (!box || !job) return;
+    if (studioQualityTimer) clearTimeout(studioQualityTimer);
+    const segments = collectStudioSegments();
+    if (!segments.length) {
+      box.textContent = "";
+      return;
+    }
+    studioQualityTimer = setTimeout(async () => {
+      if (!state.studio.job || state.studio.job.id !== job.id) return;
+      try {
+        const data = await api("/api/studio/quality", {
+          body: { id: job.id, segments: segments },
+        });
+        if (!data || !data.report) return;
+        if (!state.studio.job || state.studio.job.id !== job.id) return;
+        box.textContent = studioQualityLabel(data.report);
+        box.classList.toggle("warn", data.report.ok === false);
+      } catch (error) {
+        box.textContent = "";
+      }
+    }, 450);
+  }
+
   function renderStudioEditor(job) {
     updateStudioHeader(job);
     const audio = $("#studio-audio");
@@ -1540,6 +1589,7 @@
       node.addEventListener("input", () => {
         autoGrow(node);
         updateStudioCount();
+        refreshStudioQuality();
       });
     });
     $("#studio-plain").hidden = !state.studio.plain;
@@ -1550,6 +1600,7 @@
     renderStudioDub(job);
     renderStudioSpeakers(job);
     renderStudioExports(job);
+    refreshStudioQuality();
   }
 
   function renderStudioTranslations(job) {
@@ -1589,7 +1640,10 @@
       .join("");
     $$("#studio-translations .seg-translation").forEach((node) => {
       autoGrow(node);
-      node.addEventListener("input", () => autoGrow(node));
+      node.addEventListener("input", () => {
+        autoGrow(node);
+        refreshStudioQuality();
+      });
     });
     if (job.target) {
       ensureStudioTargets();
@@ -1680,6 +1734,12 @@
       $("#studio-duck").value = Math.round(Number(options.duck) * 100);
     }
     $("#studio-fit").checked = options.fit !== false;
+    if ($("#studio-sidechain")) {
+      $("#studio-sidechain").checked = options.sidechain !== false;
+    }
+    if ($("#studio-loudnorm")) {
+      $("#studio-loudnorm").checked = options.loudnorm !== false;
+    }
     if (options.voices && typeof options.voices === "object") {
       state.studio.speakerVoices = Object.assign({}, options.voices);
     }
@@ -1720,6 +1780,14 @@
     if (dub.mode === "duck") meta.push("میکس با صدای اصلی");
     else if (dub.mode) meta.push("جایگزینی کامل");
     if (dub.duration) meta.push(formatClock(dub.duration));
+    if (dub.sidechain) meta.push("داکینگ هوشمند");
+    if (dub.loudnorm) meta.push("بلندی نرمال");
+    const timing = dub.timing || {};
+    if (timing.overflow && timing.overflow.length) {
+      meta.push("سرریز " + faNumber(timing.overflow.length));
+    } else if (timing.speed_limited) {
+      meta.push("محدودیت سرعت " + faNumber(timing.speed_limited));
+    }
     if (dub.mp3) meta.push("MP3");
     $("#studio-dub-meta").textContent = meta.join(" · ");
   }
@@ -1793,8 +1861,9 @@
     );
     const dub = (job && job.dub) || {};
     const rows = [
-      ["متن اصلی · TXT / SRT / VTT / JSON", true],
-      ["ترجمه · TXT / SRT / VTT", hasTranslation],
+      ["متن اصلی · TXT / MD / DOCX / SRT / VTT / JSON", true],
+      ["ترجمه · TXT / MD / DOCX / SRT / VTT", hasTranslation],
+      ["زیرنویس دو‌زبانه · SRT", hasTranslation],
       ["صدای دوبله · WAV", !!dub.ready],
       ["صدای دوبله · MP3", !!dub.mp3],
       ["ویدئوی دوبله‌شده · MP4", !!dub.video],
@@ -1831,6 +1900,7 @@
           target: target,
           segments: segments,
           force: $("#studio-retranslate").checked,
+          glossary: ($("#studio-glossary") || {}).value || "",
         },
       });
       state.studio.stage = "translate";
@@ -1860,6 +1930,8 @@
       mode: $("#studio-dub-mode").value || "replace",
       duck: Number($("#studio-duck").value || 15) / 100,
       fit: $("#studio-fit").checked,
+      sidechain: !$("#studio-sidechain") || $("#studio-sidechain").checked,
+      loudnorm: !$("#studio-loudnorm") || $("#studio-loudnorm").checked,
       voices: voices,
     };
     $("#studio-dub-result").hidden = true;

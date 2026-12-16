@@ -1453,6 +1453,28 @@ select.compact { width: auto; height: 34px; padding: 0 30px 0 10px; font-size: 1
   border-color: rgba(167, 139, 250, 0.4);
 }
 
+.studio-quality { color: var(--dim); }
+.studio-quality.warn { color: var(--amber); }
+.studio-glossary { display: flex; flex-direction: column; gap: 6px; }
+.studio-glossary textarea {
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--stroke);
+  background: rgba(0, 0, 0, 0.24);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.7;
+  resize: vertical;
+  outline: none;
+}
+.studio-glossary textarea:focus {
+  border-color: rgba(167, 139, 250, 0.6);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.14);
+}
+
 .studio-pane { display: flex; flex-direction: column; gap: 12px; }
 .studio-pane-toolbar {
   display: flex;

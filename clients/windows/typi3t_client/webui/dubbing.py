@@ -23,8 +23,12 @@ from pathlib import Path
 SAMPLE_RATE = 44100
 MIN_SPEED = 1.0
 MAX_SPEED = 1.35
+MIN_FILL_SPEED = 0.9
 FADE_IN = 0.02
 FADE_OUT = 0.03
+DUCK_ATTACK = 0.05
+DUCK_RELEASE = 0.22
+TARGET_RMS = 0.12
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -120,6 +124,78 @@ def fit_speed(natural: float, target: float) -> float:
     return round(max(MIN_SPEED, min(MAX_SPEED, natural / target)), 3)
 
 
+def fit_speed_range(
+    natural: float, target: float, min_speed: float = MIN_FILL_SPEED
+) -> float:
+    """Speed factor that squeezes long clips and gently slows short ones.
+
+    Long clips speed up to at most ``MAX_SPEED``; clips shorter than the slot
+    are slowed down to at most ``min_speed`` (0.9 by default) so the voice
+    fills the silence instead of leaving a gap.
+    """
+    if natural <= 0 or target <= 0:
+        return 1.0
+    low = max(0.5, min(1.0, float(min_speed or 1.0)))
+    ratio = natural / target
+    if ratio > 1.0:
+        return round(max(1.0, min(MAX_SPEED, ratio)), 3)
+    return round(max(low, ratio), 3)
+
+
+def timing_report(meta: list[dict], total_duration: float = 0.0) -> dict:
+    """Summarise how well synthesized clips fit their subtitle slots."""
+    overflow: list[dict] = []
+    tight: list[dict] = []
+    speed_limited = 0
+    for item in meta or []:
+        if not isinstance(item, dict):
+            continue
+        natural = float(item.get("natural") or item.get("duration") or 0.0)
+        window = float(item.get("window") or 0.0)
+        speed = float(item.get("speed") or 1.0)
+        entry = {
+            "index": item.get("index"),
+            "start": item.get("start"),
+            "end": item.get("end"),
+            "natural": round(natural, 2),
+            "window": round(window, 2),
+            "speed": round(speed, 3),
+        }
+        if item.get("overflow"):
+            overflow.append(entry)
+        elif window > 0 and natural > window and speed >= MAX_SPEED - 0.001:
+            speed_limited += 1
+            tight.append(entry)
+    return {
+        "total": len(meta or []),
+        "overflow": overflow,
+        "tight": tight,
+        "speed_limited": speed_limited,
+        "duration": round(float(total_duration or 0.0), 2),
+    }
+
+
+def normalize_loudness(track, target_rms: float = TARGET_RMS, peak: float = 0.98):
+    """Even out a mixed track to a target speech RMS without clipping."""
+    np = _numpy()
+    data = np.asarray(track, dtype=np.float32)
+    if data.size == 0:
+        return data
+    magnitudes = np.abs(data)
+    active = magnitudes > 0.002
+    if not bool(np.any(active)):
+        return data
+    rms = float(np.sqrt(np.mean(np.square(data[active]))))
+    current_peak = float(np.max(magnitudes))
+    if rms <= 0 or current_peak <= 0:
+        return data
+    desired = float(target_rms) / rms
+    ceiling = float(peak) / current_peak
+    gain = min(desired, ceiling)
+    gain = max(0.05, min(gain, 6.0))
+    return np.clip(data * gain, -float(peak), float(peak)).astype(np.float32)
+
+
 def decode_candidates(source: Path, kind: str = "") -> list[str]:
     """Where served media may live: original video first, then ASR wav."""
     paths: list[str] = []
@@ -207,15 +283,61 @@ def read_wav_float(path: str | Path):
     return data, rate
 
 
+def _moving_average(values, window: int):
+    np = _numpy()
+    if window <= 1 or values.size == 0:
+        return values
+    pad_left = window // 2
+    pad_right = window - pad_left
+    padded = np.concatenate(
+        [
+            np.zeros(pad_left, dtype=np.float32),
+            values,
+            np.zeros(pad_right, dtype=np.float32),
+        ]
+    )
+    cumulative = np.concatenate(
+        ([0.0], np.cumsum(padded, dtype=np.float64))
+    )
+    sums = cumulative[window : window + values.size] - cumulative[: values.size]
+    return (sums / float(window)).astype(np.float32)
+
+
+def duck_envelope(frames: int, placements: list[dict]):
+    """0..1 envelope that rises under dubbed speech with smooth ramps."""
+    np = _numpy()
+    mask = np.zeros(max(1, int(frames)), dtype=np.float32)
+    for item in placements or []:
+        samples = item.get("samples")
+        if samples is None or len(samples) == 0:
+            continue
+        start = max(
+            0, int(round(float(item.get("start") or 0.0) * SAMPLE_RATE))
+        )
+        if start >= mask.size:
+            continue
+        end = min(mask.size, start + len(samples))
+        if end > start:
+            mask[start:end] = 1.0
+    window = max(1, int(SAMPLE_RATE * 0.12))
+    smoothed = _moving_average(mask, window)
+    smoothed = _moving_average(smoothed, window)
+    return np.clip(smoothed, 0.0, 1.0)
+
+
 def mix_timeline(
     placements: list[dict],
     duration: float,
     original=None,
     duck: float = 0.15,
+    sidechain: bool = True,
 ):
     """Mix ``placements`` (start seconds + float samples) onto one timeline.
 
-    ``original`` is an optional stereo float array for the ducked background.
+    ``original`` is an optional stereo float array for the background. With
+    ``sidechain`` (default) the background stays at full level in pauses and is
+    ducked to ``duck`` only while dubbed speech is playing; ``sidechain=False``
+    keeps the older constant attenuation for the whole timeline.
     """
     np = _numpy()
     end_needed = max(0.0, float(duration or 0.0))
@@ -232,7 +354,12 @@ def mix_timeline(
             background = to_stereo(background)
         level = max(0.0, min(1.0, float(duck or 0.0)))
         count = min(frames, background.shape[0])
-        track[:count] += background[:count] * level
+        if sidechain:
+            envelope = duck_envelope(frames, placements)[:count]
+            gain = 1.0 - (1.0 - level) * envelope
+            track[:count] += background[:count] * gain[:, None]
+        else:
+            track[:count] += background[:count] * level
     for item in placements:
         samples = item.get("samples")
         if samples is None or not len(samples):
@@ -297,12 +424,98 @@ def encode_mp3(wav_path: Path, ffmpeg: str, bitrate: str = "192k") -> Path:
 
 
 def render_video(
-    source: Path, audio_wav: Path, target: Path, ffmpeg: str
+    source: Path,
+    audio_wav: Path,
+    target: Path,
+    ffmpeg: str,
+    *,
+    original_lang: str = "und",
+    dub_lang: str = "und",
+    keep_original: bool = True,
 ) -> Path:
-    """Mux the dubbed WAV into the original video (stream copy, then re-encode)."""
+    """Mux the dubbed WAV into the original video.
+
+    When the source has an audio track, the MP4 keeps it as a second audio
+    stream (selectable in players) and marks the dubbed stream as default.
+    Falls back to a single dubbed track if the source has no audio or muxing
+    both streams fails.
+    """
     target = Path(target)
     target.parent.mkdir(parents=True, exist_ok=True)
-    base = [
+    source_audio = "aac" if keep_original else None
+    dual_maps = ["-map", "0:v:0?", "-map", "1:a:0"]
+    if keep_original:
+        dual_maps = ["-map", "0:v:0?", "-map", "0:a:0?", "-map", "1:a:0"]
+    metadata = [
+        "-metadata:s:a:0",
+        "language=%s" % (original_lang or "und"),
+        "-metadata:s:a:1",
+        "language=%s" % (dub_lang or "und"),
+        "-disposition:a:0",
+        "0",
+        "-disposition:a:1",
+        "default",
+    ]
+    video_copy = ["-c:v", "copy"]
+    video_encode = [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "22",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    attempts: list[list[str]] = []
+    if keep_original:
+        attempts.append(
+            [
+                ffmpeg,
+                "-y",
+                "-i",
+                str(source),
+                "-i",
+                str(audio_wav),
+                *dual_maps,
+                *video_copy,
+                "-c:a:0",
+                source_audio,
+                "-b:a:0",
+                "160k",
+                "-c:a:1",
+                "aac",
+                "-b:a:1",
+                "192k",
+                *metadata,
+                "-shortest",
+                str(target),
+            ]
+        )
+        attempts.append(
+            [
+                ffmpeg,
+                "-y",
+                "-i",
+                str(source),
+                "-i",
+                str(audio_wav),
+                *dual_maps,
+                *video_encode,
+                "-c:a:0",
+                source_audio,
+                "-b:a:0",
+                "160k",
+                "-c:a:1",
+                "aac",
+                "-b:a:1",
+                "192k",
+                *metadata,
+                "-shortest",
+                str(target),
+            ]
+        )
+    single_base = [
         ffmpeg,
         "-y",
         "-i",
@@ -314,26 +527,22 @@ def render_video(
         "-map",
         "1:a:0",
     ]
-    attempts = [
-        base + ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(target)],
-        base
-        + [
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "22",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-shortest",
-            str(target),
-        ],
-    ]
+    attempts.extend(
+        [
+            single_base
+            + [*video_copy, "-c:a", "aac", "-b:a", "192k", "-shortest", str(target)],
+            single_base
+            + [
+                *video_encode,
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-shortest",
+                str(target),
+            ],
+        ]
+    )
     last = ""
     for command in attempts:
         result = subprocess.run(

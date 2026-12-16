@@ -1118,3 +1118,87 @@ MVP فاز ۱ با یک کلاینت بومی پایتون پیاده شد تا 
 - [ ] تست دستی کاربر: نصب نسخهٔ جدید، ویدئوی واقعی، تفکیک گوینده، ترجمه با Gemini و دوبله.
 - [ ] فاز بعد: زیرنویس سوخته (burn-in) و زبان‌های دوبلهٔ بیشتر.
 
+---
+
+## ۲۰۲۶-۱۲-۱۶ — بررسی پنج ریپوی مشابه و شروع فیچرهای الهام‌گرفته
+
+### بررسی ریپوها (فقط ایده و الگو، بدون کپی کد)
+
+- **Ry-SRT** (GPL-3.0 به‌خاطر tinyasr): زیرنویس زنده حین صحبت (provisional/committed، نوشتن دوره‌ای SRT)، قواعد قطعه‌بندی: ۴–۸ واژه، حداکثر ۵ ثانیه، ۴۲ نویسه/خط، حداکثر ۲ خط، مکث ۰٫۶ ثانیه.
+- **Dewtype** (GPL-3.0): `TranscriptGuard` (حذف حلقه‌های تکرار بی‌پایان/نویز اسکریپت)، `PersianTextNormalizer`، خروجی TXT/MD/DOCX با RTL، پشتیبانی از ادامهٔ کار، سبک‌های نگارشی، دیکشنری/snippet و حالت فرمان.
+- **VoiceStudio** (AGPL-3.0): ویرایشگر و صف دوبلهٔ حرفه‌ای، واژه‌نامه/محدودیت طول، `Smart Fit`، کستینگ گوینده، زیرنویس سوخته، API/MCP، ۶۴۶ زبان و چندین موتور.
+- **VideoLingo** (Apache-2.0): ترجمهٔ زمینه‌دار و دسته‌ای، تقسیم جمله با NLP/معنا، ترجمهٔ بازتابی، میکس و هم‌زمانی چانک‌ها، زیرنویس دو‌زبانه، `yt-dlp`، resume مرحله‌ای.
+- **dub-studio** (Rust/CUDA؛ لایسنس در ادامه بررسی شود): QC زیرنویس (Netflix/BBC)، هم‌زمانی دقیق اسلات‌ها (`fit.rs`)، کستینگ بر اساس F0/جنسیت، OCR متن روی تصویر، MCP.
+
+### تصمیم‌ها (اولویت پیاده‌سازی)
+
+1. قواعد کیفیت زیرنویس + شکستن خطوط/قطعه‌های بلند + گزارش QC (الهام از Ry-SRT / dub-studio / VoiceStudio).
+2. ترجمهٔ زمینه‌دار با واژه‌نامه (glossary) و بودجهٔ طول هر قطعه (الهام از VideoLingo / VoiceStudio).
+3. گزارش هم‌زمانی + fit کامل‌تر: آهسته‌کردن تا ۰٫۹ برای پرکردن سکوت، جلوگیری از overlap و علامت‌گذاری overflow.
+4. نرمال‌سازی بلندی صدا (loudness)، ducking واقعی با sidechain و دو ترک صوتی در MP4.
+5. `TranscriptGuard` فارسی، خروجی Markdown/DOCX با RTL و ورودی SRT/VTT برای ترجمه/دوبله.
+
+لایسنس‌ها: از GPL/AGPL فقط ایده گرفته می‌شود؛ کد منتقل نمی‌شود. جزئیات و جدول کامل در گفت‌وگو و در ادامهٔ همین سند ثبت می‌شود.
+
+### پیاده‌سازی (همان روز)
+
+- **زیرنویس و QC (اولویت ۱):** ماژول جدید `webui/subtitles.py`:
+  `SubtitleStyle`، `wrap_text`، `split_caption`، `format_cues`، `build_srt`،
+  `build_vtt`، `build_bilingual_srt`، `quality_report` (کدهای `too_long`،
+  `cps_high`، `too_short`، `too_long_duration`، `overlap`، `bad_timing`)،
+  `parse_srt`/`parse_vtt`/`parse_subtitles`. `studio.build_srt/build_vtt` حالا از
+  آن استفاده می‌کنند؛ خروجی SRT/VTT روی عرض خوانا شکسته و قطعه‌های بلند با
+  زمان‌بندی متناسب به چند کیو تقسیم می‌شوند. endpoint جدید
+  `POST /api/studio/quality` و نشانگر «کیفیت زیرنویس» در نوار ابزار ویرایشگر.
+- **ترجمهٔ زمینه‌دار (اولویت ۲):** `translate_lines` پارامترهای اختیاری
+  `budgets`، `glossary`، `context` گرفت؛ هر سه فقط به system prompt اضافه
+  می‌شوند تا فرمت `[n] text` و تست‌های موجود دست‌نخورده بمانند.
+  `parse_glossary` جداکننده‌های `=>`/`->`/`→`/`=`/`:`/`|` را می‌پذیرد؛
+  `studio.start_translation` واژه‌نامه را ذخیره (`glossary` در job/payload/
+  history) و `_run_translation` بودجهٔ نویسه هر قطعه را بر پایهٔ مدت و CPS
+  (`fa=14`, `en=16`, پیش‌فرض ۱۵) و زمینهٔ نام فایل + قطعه‌های مجاور را می‌فرستد.
+  در UI textarea واژه‌نامه در تب ترجمه اضافه شد.
+- **هم‌زمانی و fit (اولویت ۳):** `dubbing.fit_speed_range` (بلندها تا ۱٫۳۵،
+  کوتاه‌ها تا کف ۰٫۹ برای پرکردن سکوت؛ `fit_speed` قبلی حفظ شد)،
+  `dubbing.timing_report` (شمردن `overflow` و `speed_limited`)، جلوگیری از
+  overlap در `_run_dub` با `cursor` و کوتاه‌کردن `room` تا شروع قطعهٔ بعد؛
+  گزارش `timing` در `job.dub` و payload.
+- **داکینگ و بلندی (اولویت ۴):** `mix_timeline` پارامتر `sidechain` گرفت و
+  `duck_envelope` فقط زیر گفتار صدای اصلی را کم می‌کند (در سکوت گین کامل)؛
+  `sidechain=False` رفتار ثابت قبلی را می‌دهد. `normalize_loudness` با
+  `TARGET_RMS=0.12` و سقف پیک ۰٫۹۸. `render_video` دو ترک صوتی (`0:a` اصلی
+  با زبان `und` و `1:a` دوبلهٔ `default`) می‌سازد و در صورت شکست/نبود صدا به
+  تک‌ترک برمی‌گردد. گزینه‌های `sidechain`/`loudnorm` در UI اضافه شد.
+- **TranscriptGuard و اسناد و ورودی زیرنویس (اولویت ۵):** ماژول‌های
+  `webui/textguard.py` (`normalize_persian`، `collapse_repeats`،
+  `drop_foreign_noise`، `guard_text`، `guard_segments`) و `webui/documents.py`
+  (`build_markdown`، `build_docx` مینیمال OOXML با `<w:bidi/>`/`<w:rtl>`).
+  `_parse` خروجی رونویسی را با `guard_text` پاک می‌کند؛ آپلود `.srt`/`.vtt`
+  به job از نوع `subtitle` تبدیل می‌شود (بدون رونویسی/بدون پخش صوتی).
+  خروجی‌های `md`/`docx` و ذخیرهٔ تک‌فایل آن‌ها پشتیبانی می‌شوند.
+- **خروجی‌ها:** `export_all` اضافه بر فایل‌های قبلی
+  `<stem>.md/.docx`، `<stem>.translated.md/.docx/.srt/.vtt` و
+  `<stem>.bilingual.srt` می‌نویسد؛ `studio.spec` سه ماژول جدید را در
+  hiddenimports دارد.
+- **UI:** `accept` فایل‌‌های `.srt/.vtt`، گزینه‌های MD/DOCX/SRT دوزبانه،
+  واژه‌نامه، چک‌باکس‌های sidechain/loudnorm، نمایش خلاصهٔ زمان‌بندی و کیفیت؛
+  استایل‌های `.studio-quality` و `.studio-glossary` در `app.css`.
+
+### تست و تأیید
+
+- `py_compile` همه ماژول‌های تغییریافته و `node --check app.js` پاس.
+- تست جدید `tests/test_studio_features.py` (۲۱ تست): prompt ترجمه/glossary/
+  budgets/context، پارس و ساخت SRT/VTT، QC، textguard، Markdown/DOCX،
+  fit/loudness/sidechain/دو‌ترک، آپلود SRT و worker dubbing.
+- تست‌های قدیمی به‌روز شد: `test_ducking_attenuates_the_original` →
+  `test_sidechain_ducking_ducks_only_under_speech` (رفتار جدید + حالت ثابت)،
+  لیست خروجی‌های `export_all`، فرمت ناشناخته در `test_studio.py` (`pdf`).
+- `python -m unittest discover -s tests`: **۴۷۰ تست پاس (۳ skip)**.
+- بیلد/نصب‌کنندهٔ جدید هنوز ساخته نشده؛ تست دستی GUI و نصب با کاربر است.
+
+### باقی‌مانده
+
+- [ ] تست دستی UI استودیو (آپلود SRT/VTT، واژه‌نامه، نشانگر کیفیت، گزینه‌های دوبله).
+- [ ] بیلد مجدد `typi3t-setup-0.1.0.exe` با ماژول‌های جدید.
+- [ ] بررسی نهایی لایسنس `timoncool/dub-studio` (تاکنون فقط ایده استفاده شده است).
+

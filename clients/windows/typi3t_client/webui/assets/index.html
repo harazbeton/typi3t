@@ -138,7 +138,7 @@
     <section class="page" id="page-studio">
       <div class="studio-grid">
         <div class="card studio-drop-card">
-          <input type="file" id="studio-file" accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.wma,.opus,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts" hidden>
+          <input type="file" id="studio-file" accept=".wav,.mp3,.m4a,.ogg,.flac,.aac,.wma,.opus,.mp4,.mkv,.mov,.webm,.avi,.m4v,.ts,.srt,.vtt" hidden>
           <div class="dropzone" id="studio-drop" role="button" tabindex="0">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>
             <strong>فایل صوتی یا ویدئویی را بکش و رها کن، یا کلیک کن</strong>
@@ -213,6 +213,7 @@
         </div>
         <div class="editor-toolbar">
           <span class="muted" id="studio-count"></span>
+          <span class="muted small studio-quality" id="studio-quality"></span>
           <div class="toolbar-spacer"></div>
           <button type="button" class="btn ghost small" id="studio-again">رونویسی دوباره</button>
           <button type="button" class="btn ghost small" id="studio-copy">کپی متن</button>
@@ -222,6 +223,9 @@
             <option value="srt">SRT</option>
             <option value="vtt">VTT</option>
             <option value="json">JSON</option>
+            <option value="md">Markdown</option>
+            <option value="docx">Word (DOCX)</option>
+            <option value="srt_bilingual">SRT دو‌زبانه</option>
           </select>
           <select id="studio-save-lang" class="compact" aria-label="زبان ذخیره">
             <option value="text">متن اصلی</option>
@@ -258,7 +262,11 @@
             <button type="button" class="btn primary small" id="studio-translate-run">ترجمه</button>
             <span class="muted small" id="studio-translate-status"></span>
           </div>
-          <div class="hint">ترجمه با provider تنظیم‌شده در صفحهٔ «ترجمه» انجام می‌شود؛ هر قطعه را می‌توانی دستی ویرایش کنی.</div>
+          <div class="hint">ترجمه با provider تنظیم‌شده در صفحهٔ «ترجمه» انجام می‌شود؛ هر خط زمینهٔ مجاور، طول تقریبی هر قطعه و واژه‌نامهٔ زیر به مدل داده می‌شود. هر قطعه را می‌توانی دستی ویرایش کنی.</div>
+          <div class="studio-glossary">
+            <label class="small muted" for="studio-glossary">واژه‌نامه (اختیاری؛ هر خط: <span dir="ltr">source = target</span>)</label>
+            <textarea id="studio-glossary" rows="2" dir="auto" spellcheck="false" placeholder="API = رابط برنامه‌نویسی"></textarea>
+          </div>
           <div class="progress" id="studio-translate-progress" hidden><i id="studio-translate-bar"></i></div>
           <div id="studio-translations" class="segments translation-list"></div>
         </div>
@@ -288,9 +296,17 @@
               <input type="checkbox" id="studio-fit" checked>
               <span>تنظیم خودکار سرعت</span>
             </label>
+            <label class="check-row" title="صدای اصلی فقط وقتی دوبله حرف می‌زند کم می‌شود">
+              <input type="checkbox" id="studio-sidechain" checked>
+              <span>کم‌کردن هوشمند صدای اصلی</span>
+            </label>
+            <label class="check-row" title="یکسان‌سازی بلندی صدای خروجی">
+              <input type="checkbox" id="studio-loudnorm" checked>
+              <span>نرمال‌سازی بلندی</span>
+            </label>
             <button type="button" class="btn primary small" id="studio-dub-run">ساخت دوبله</button>
           </div>
-          <div class="hint">دوبله روی متن ترجمه انجام می‌شود (اگر ترجمه باشد) و در غیر این صورت روی متن اصلی. فعلاً فارسی و انگلیسی؛ قطعه‌های بلندتر از زمانشان تا ۱٫۳۵ برابر تندتر خوانده می‌شوند.</div>
+          <div class="hint">دوبله روی متن ترجمه انجام می‌شود (اگر ترجمه باشد) و در غیر این صورت روی متن اصلی. فعلاً فارسی و انگلیسی؛ قطعه‌های بلندتر از زمانشان تا ۱٫۳۵ برابر تند و قطعه‌های کوتاه تا ۰٫۹ برابر آهسته خوانده می‌شوند تا در اسلات جا شوند. در ویدئو، صدای اصلی به‌عنوان ترک دوم نگه داشته می‌شود.</div>
           <div id="studio-speaker-voices" class="studio-speaker-voices" hidden></div>
           <div class="progress" id="studio-dub-progress" hidden><i id="studio-dub-bar"></i></div>
           <p class="hint" id="studio-dub-status"></p>
@@ -308,7 +324,7 @@
         </div>
 
         <div class="studio-pane" id="studio-pane-outputs" hidden>
-          <p class="hint">همهٔ خروجی‌های آماده در یک پوشه ذخیره می‌شوند: متن و زیرنویس اصلی (TXT/SRT/VTT/JSON)، ترجمه (در صورت وجود) و صدای دوبله WAV/MP3 و ویدئوی <span dir="ltr">dubbed.mp4</span>.</p>
+          <p class="hint">همهٔ خروجی‌های آماده در یک پوشه ذخیره می‌شوند: متن و زیرنویس اصلی (TXT/MD/DOCX/SRT/VTT/JSON)، ترجمه و زیرنویس دو‌زبانه (در صورت وجود) و صدای دوبله WAV/MP3 و ویدئوی <span dir="ltr">dubbed.mp4</span> (با دو ترک صوتی).</p>
           <ul class="studio-output-summary" id="studio-output-summary"></ul>
           <div class="studio-pane-toolbar">
             <button type="button" class="btn primary small" id="studio-export-default">خروجی به پوشهٔ پیش‌فرض</button>

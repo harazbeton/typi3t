@@ -25,6 +25,7 @@ from pathlib import Path
 from .. import launcher
 from ..config import ClientConfig, config_dir, load_config
 from ..settings import guessed_model_dir, guessed_tinyasr_dir
+from . import subtitles, textguard
 
 AUDIO_EXTENSIONS = (
     ".wav",
@@ -47,9 +48,13 @@ VIDEO_EXTENSIONS = (
     ".flv",
     ".wmv",
 )
-UPLOAD_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_EXTENSIONS
+SUBTITLE_EXTENSIONS = (".srt", ".vtt")
+UPLOAD_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_EXTENSIONS + SUBTITLE_EXTENSIONS
 TTS_ENGINES = ("sapi", "piper", "ava")
 DUB_LANGUAGES = ("fa", "en")
+# Characters per second used to derive a per-segment translation budget.
+CPS_BY_LANG = {"fa": 14.0, "en": 16.0}
+DEFAULT_CPS = 15.0
 MAX_JOBS = 25
 MAX_SEGMENTS = 10000
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
@@ -84,6 +89,7 @@ class StudioJob:
     message: str = ""
     target: str = ""
     translation: str = ""
+    glossary: str = ""
     dub: dict = field(default_factory=dict)
     options: dict = field(default_factory=dict)
 
@@ -195,47 +201,11 @@ def build_txt(segments: list[dict], field_name: str = "text") -> str:
 
 
 def build_srt(segments: list[dict], field_name: str = "text") -> str:
-    blocks = []
-    index = 0
-    for segment in segments:
-        text = _segment_text(segment, field_name)
-        if not text:
-            continue
-        index += 1
-        if field_name == "text":
-            text = _speaker_label(segment) + text
-        blocks.append(
-            "%d\n%s --> %s\n%s\n"
-            % (
-                index,
-                _srt_time(segment.get("start", 0)),
-                _srt_time(segment.get("end", 0)),
-                text.strip(),
-            )
-        )
-    return "\n".join(blocks)
+    return subtitles.build_srt(segments, field_name)
 
 
 def build_vtt(segments: list[dict], field_name: str = "text") -> str:
-    blocks = ["WEBVTT", ""]
-    index = 0
-    for segment in segments:
-        text = _segment_text(segment, field_name)
-        if not text:
-            continue
-        index += 1
-        if field_name == "text":
-            text = _speaker_label(segment) + text
-        blocks.append(
-            "%d\n%s --> %s\n%s\n"
-            % (
-                index,
-                _vtt_time(segment.get("start", 0)),
-                _vtt_time(segment.get("end", 0)),
-                text.strip(),
-            )
-        )
-    return "\n".join(blocks)
+    return subtitles.build_vtt(segments, field_name)
 
 
 def build_json(name: str, segments: list[dict], duration: float = 0.0) -> str:
@@ -262,7 +232,7 @@ def export_content(
     segments: list[dict],
     duration: float = 0.0,
     field_name: str = "text",
-) -> str:
+):
     fmt = (fmt or "txt").lower()
     if fmt == "txt":
         return build_txt(segments, field_name)
@@ -272,6 +242,16 @@ def export_content(
         return build_vtt(segments, field_name)
     if fmt == "json":
         return build_json(name, segments, duration)
+    if fmt == "md":
+        from .documents import build_markdown
+
+        return build_markdown(name, segments, field_name, duration)
+    if fmt == "docx":
+        from .documents import build_docx
+
+        return build_docx(name, segments, field_name, duration)
+    if fmt in ("srt_bilingual", "bilingual"):
+        return subtitles.build_bilingual_srt(segments)
     raise StudioError("unsupported export format: %s" % fmt)
 
 
@@ -330,6 +310,7 @@ class StudioStore:
                     message=str(entry.get("message") or ""),
                     target=str(entry.get("target") or ""),
                     translation=str(entry.get("translation") or ""),
+                    glossary=str(entry.get("glossary") or ""),
                     dub=dict(entry.get("dub") or {}),
                     options=dict(entry.get("options") or {}),
                 )
@@ -368,6 +349,7 @@ class StudioStore:
                     "message": job.message,
                     "target": job.target,
                     "translation": job.translation,
+                    "glossary": job.glossary,
                     "dub": job.dub,
                     "options": job.options,
                 }
@@ -389,10 +371,15 @@ class StudioStore:
         suffix = Path(name).suffix.lower()
         if suffix not in UPLOAD_EXTENSIONS:
             raise StudioError(
-                "این پسوند پشتیبانی نمی‌شود؛ صوت (WAV/MP3/M4A/FLAC/OGG) یا "
-                "ویدئو (MP4/MKV/MOV/WEBM/AVI) بده."
+                "این پسوند پشتیبانی نمی‌شود؛ صوت (WAV/MP3/M4A/FLAC/OGG)، "
+                "ویدئو (MP4/MKV/MOV/WEBM/AVI) یا زیرنویس (SRT/VTT) بده."
             )
-        kind = "video" if suffix in VIDEO_EXTENSIONS else "audio"
+        if suffix in SUBTITLE_EXTENSIONS:
+            kind = "subtitle"
+        elif suffix in VIDEO_EXTENSIONS:
+            kind = "video"
+        else:
+            kind = "audio"
         identifier = job_id()
         directory = self.media_dir if kind == "video" else self.audio_dir
         directory.mkdir(parents=True, exist_ok=True)
@@ -416,6 +403,8 @@ class StudioStore:
             self.discard(job)
             raise StudioError("فایل خالی یا ناقص است.")
         suffix = path.suffix.lower()
+        if suffix in SUBTITLE_EXTENSIONS:
+            return self._finish_subtitle_upload(job)
         converted: Path | None = None
         try:
             if suffix == ".wav":
@@ -454,6 +443,44 @@ class StudioStore:
                 job.file = str(converted)
             job.duration = round(duration, 2)
             job.status = "uploaded"
+            job.stage = ""
+            job.progress = 100
+            job.message = ""
+        self._prune()
+        self._save()
+        return job
+
+    def _finish_subtitle_upload(self, job: StudioJob) -> StudioJob:
+        path = job.path
+        try:
+            raw = path.read_text(encoding="utf-8-sig", errors="replace")
+        except OSError as exc:
+            self.discard(job)
+            raise StudioError("خواندن فایل زیرنویس ناموفق بود: %s" % exc) from exc
+        segments = subtitles.parse_subtitles(raw, path.suffix)
+        cleaned_segments: list[dict] = []
+        for item in segments:
+            text = textguard.guard_text(item.get("text") or "")
+            if not text:
+                continue
+            cleaned = dict(item)
+            cleaned["text"] = text
+            cleaned_segments.append(cleaned)
+        segments = cleaned_segments[:MAX_SEGMENTS]
+        if not segments:
+            self.discard(job)
+            raise StudioError("زیرنویس قابل خواندن نبود یا متنی نداشت.")
+        for segment in segments:
+            segment.setdefault("translation", "")
+        duration = max((float(item.get("end") or 0.0) for item in segments), default=0.0)
+        with self._lock:
+            job.segments = segments
+            job.text = "\n".join(item["text"] for item in segments)
+            job.duration = round(duration, 2)
+            job.kind = "subtitle"
+            job.file = str(path)
+            job.source = str(path)
+            job.status = "done"
             job.stage = ""
             job.progress = 100
             job.message = ""
@@ -547,13 +574,14 @@ class StudioStore:
                 "segments": [dict(segment) for segment in job.segments],
                 "text": job.text,
                 "translation": job.translation,
+                "glossary": job.glossary,
                 "target": job.target,
                 "error": job.error,
                 "diarize": job.diarize,
                 "speakers": job.speakers,
                 "kind": job.kind,
                 "options": dict(job.options or {}),
-                "has_audio": job.path.is_file(),
+                "has_audio": job.kind != "subtitle" and job.path.is_file(),
                 "has_source": bool(job.source) and Path(job.source).is_file(),
                 "dub": {
                     "ready": bool(dub.get("wav")),
@@ -564,6 +592,9 @@ class StudioStore:
                     "mode": dub.get("mode") or "",
                     "duck": dub.get("duck") or 0.0,
                     "fit": bool(dub.get("fit", True)),
+                    "sidechain": bool(dub.get("sidechain", True)),
+                    "loudnorm": bool(dub.get("loudnorm", True)),
+                    "timing": dict(dub.get("timing") or {}),
                     "voice": dub.get("voice") or "",
                     "voices": dict(dub.get("voices") or {}),
                     "duration": dub.get("duration") or 0.0,
@@ -616,16 +647,49 @@ class StudioStore:
             written.append(str(target))
 
         save_text(stem + ".txt", build_txt(rows))
+        save_text(stem + ".md", export_content("md", job.name, rows, job.duration))
         save_text(stem + ".srt", build_srt(rows))
         save_text(stem + ".vtt", build_vtt(rows))
         save_text(stem + ".json", build_json(job.name, rows, job.duration))
+        try:
+            docx_bytes = export_content("docx", job.name, rows, job.duration)
+        except StudioError:
+            docx_bytes = b""
+        if docx_bytes:
+            target = base / (stem + ".docx")
+            try:
+                target.write_bytes(docx_bytes)
+            except OSError as exc:
+                raise StudioError("ذخیرهٔ %s ناموفق بود: %s" % (target.name, exc)) from exc
+            written.append(str(target))
         has_translation = any(
             str(segment.get("translation") or "").strip() for segment in rows
         )
         if has_translation:
             save_text(stem + ".translated.txt", build_txt(rows, "translation"))
+            save_text(
+                stem + ".translated.md",
+                export_content("md", job.name, rows, job.duration, "translation"),
+            )
             save_text(stem + ".translated.srt", build_srt(rows, "translation"))
             save_text(stem + ".translated.vtt", build_vtt(rows, "translation"))
+            try:
+                translated_docx = export_content(
+                    "docx", job.name, rows, job.duration, "translation"
+                )
+            except StudioError:
+                translated_docx = b""
+            if translated_docx:
+                target = base / (stem + ".translated.docx")
+                try:
+                    target.write_bytes(translated_docx)
+                except OSError as exc:
+                    raise StudioError(
+                        "ذخیرهٔ %s ناموفق بود: %s" % (target.name, exc)
+                    ) from exc
+                written.append(str(target))
+            bilingual = subtitles.build_bilingual_srt(rows)
+            save_text(stem + ".bilingual.srt", bilingual)
         dub = job.dub or {}
         for key, suffix in (("wav", ".dub.wav"), ("mp3", ".dub.mp3"), ("video", ".dubbed.mp4")):
             value = dub.get(key)
@@ -713,6 +777,11 @@ class StudioStore:
         job = self.get(identifier)
         if job is None:
             raise StudioError("job not found")
+        if job.kind == "subtitle":
+            raise StudioError(
+                "این فایل زیرنویس است و رونویسی صوتی لازم ندارد؛ "
+                "می‌توانی مستقیم ترجمه یا خروجی بگیری."
+            )
         with self._lock:
             if job.status == "running":
                 raise StudioError("این فایل همین حالا در حال پردازش است.")
@@ -872,8 +941,9 @@ class StudioStore:
         settings=None,
         store=None,
         force: bool = False,
+        glossary: str | None = None,
     ) -> StudioJob:
-        from .translate import LANGUAGE_NAMES
+        from .translate import LANGUAGE_NAMES, parse_glossary
 
         job = self.get(identifier)
         if job is None:
@@ -891,6 +961,9 @@ class StudioStore:
         if force:
             for segment in job.segments:
                 segment["translation"] = ""
+        if glossary is not None:
+            pairs = parse_glossary(str(glossary))
+            job.glossary = "\n".join("%s = %s" % pair for pair in pairs)[:4000]
         # A new translation makes any previous dub stale.
         self._clear_outputs(job)
         with self._lock:
@@ -927,6 +1000,31 @@ class StudioStore:
             )
         self._save()
 
+    @staticmethod
+    def _translation_context(job: StudioJob, group: list[int]) -> str:
+        """Short surrounding context (title and neighbouring lines) per batch."""
+        if not job.segments or not group:
+            return ""
+        first, last = min(group), max(group)
+        parts = ["Media: %s." % job.name]
+        before = [
+            str(job.segments[position].get("text") or "").strip()
+            for position in range(max(0, first - 2), first)
+        ]
+        before = [line for line in before if line]
+        if before:
+            parts.append("Previous lines: " + " | ".join(before))
+        after = [
+            str(job.segments[position].get("text") or "").strip()
+            for position in range(
+                last + 1, min(len(job.segments), last + 3)
+            )
+        ]
+        after = [line for line in after if line]
+        if after:
+            parts.append("Upcoming lines: " + " | ".join(after))
+        return " ".join(parts)
+
     def _run_translation(self, job: StudioJob, settings, store, force: bool) -> None:
         from dataclasses import replace
 
@@ -944,6 +1042,7 @@ class StudioStore:
         total = len(pending)
         group_size = 20
         done = 0
+        cps = CPS_BY_LANG.get(job.target, DEFAULT_CPS)
         try:
             for start in range(0, total, group_size):
                 if job.cancelled:
@@ -954,13 +1053,31 @@ class StudioStore:
                 lines = [
                     str(job.segments[index].get("text") or "") for index in group
                 ]
+                budgets: list[int] = []
+                for index in group:
+                    segment = job.segments[index]
+                    duration = float(segment.get("end") or 0.0) - float(
+                        segment.get("start") or 0.0
+                    )
+                    budgets.append(
+                        max(18, min(500, int(duration * cps)))
+                        if duration > 0.05
+                        else 0
+                    )
                 self._mark(
                     job,
                     "translate",
                     5 + int(done * 90 / total),
                     "ترجمه %d از %d" % (done + 1, total),
                 )
-                translated = translate_lines(lines, candidate, store)
+                translated = translate_lines(
+                    lines,
+                    candidate,
+                    store,
+                    budgets=budgets,
+                    glossary=job.glossary or None,
+                    context=self._translation_context(job, group),
+                )
                 with self._lock:
                     for index, text in zip(group, translated):
                         job.segments[index]["translation"] = text
@@ -1010,6 +1127,8 @@ class StudioStore:
             duck = 0.15
         duck = max(0.0, min(0.6, duck))
         fit = bool(raw.get("fit", True))
+        sidechain = bool(raw.get("sidechain", True))
+        loudnorm = bool(raw.get("loudnorm", True))
         voice = str(raw.get("voice") or "").strip()
         voices = raw.get("voices") if isinstance(raw.get("voices"), dict) else {}
         voices = {
@@ -1046,6 +1165,8 @@ class StudioStore:
             "mode": mode,
             "duck": round(duck, 3),
             "fit": fit,
+            "sidechain": sidechain,
+            "loudnorm": loudnorm,
             "voice": voice,
             "voices": voices,
         }
@@ -1076,11 +1197,14 @@ class StudioStore:
         mode = options.get("mode") or "replace"
         duck = float(options.get("duck", 0.15) or 0.0)
         fit = bool(options.get("fit", True))
+        sidechain = bool(options.get("sidechain", True))
+        loudnorm = bool(options.get("loudnorm", True))
         default_voice = options.get("voice") or ""
         voices = dict(options.get("voices") or {})
         ffmpeg = tools.ffmpeg_path()
         ffmpeg_str = str(ffmpeg) if ffmpeg else None
         tts_root = self.tts_dir / job.id
+        speed_engine = engine in ("ava", "piper")
         try:
             shutil.rmtree(tts_root, ignore_errors=True)
             tts_root.mkdir(parents=True, exist_ok=True)
@@ -1089,6 +1213,7 @@ class StudioStore:
             placements: list[dict] = []
             meta: list[dict] = []
             done = 0
+            cursor = 0.0
             for index, segment in enumerate(segments):
                 if job.cancelled:
                     self._set_error(job, "لغو شد.", status="cancelled", clear=False)
@@ -1111,15 +1236,32 @@ class StudioStore:
                     timeout=300,
                 )
                 natural_seconds = dubbing.wav_duration(natural)
-                window = max(
-                    0.3,
-                    float(segment.get("end") or 0.0)
-                    - float(segment.get("start") or 0.0),
-                )
-                speed = dubbing.fit_speed(natural_seconds, window) if fit else 1.0
-                if engine not in ("ava", "piper"):
+                start = max(0.0, float(segment.get("start") or 0.0))
+                # Never let a new clip start before the previous one ends.
+                if start < cursor:
+                    start = cursor
+                end = max(start + 0.3, float(segment.get("end") or 0.0))
+                room = max(0.3, end - start)
+                next_start = None
+                for following in segments[index + 1 :]:
+                    if str(
+                        following.get("translation") or following.get("text") or ""
+                    ).strip():
+                        try:
+                            candidate = float(following.get("start") or 0.0)
+                        except (TypeError, ValueError):
+                            candidate = 0.0
+                        if candidate > start:
+                            next_start = candidate
+                        break
+                if next_start is not None:
+                    room = max(0.3, min(end, next_start) - start)
+                speed = 1.0
+                if fit and speed_engine:
+                    speed = dubbing.fit_speed_range(natural_seconds, room)
+                if not speed_engine:
                     speed = 1.0
-                if speed > 1.02:
+                if abs(speed - 1.0) > 0.02:
                     tts_engines.synthesize(
                         text,
                         clip,
@@ -1131,15 +1273,21 @@ class StudioStore:
                     natural_seconds = dubbing.wav_duration(clip)
                 samples, rate = dubbing.read_wav_mono(clip)
                 samples = dubbing.resample(samples, rate, dubbing.SAMPLE_RATE)
-                start = max(0.0, float(segment.get("start") or 0.0))
                 placements.append({"start": start, "samples": samples})
+                clip_end = start + len(samples) / float(dubbing.SAMPLE_RATE)
+                cursor = clip_end
+                overflow = natural_seconds > room + 0.05
                 meta.append(
                     {
                         "index": index,
                         "start": round(start, 2),
                         "end": round(float(segment.get("end") or 0.0), 2),
+                        "window": round(room, 2),
+                        "natural": round(natural_seconds, 2),
+                        "gap": round(max(0.0, room - natural_seconds), 2),
                         "duration": round(natural_seconds, 2),
                         "speed": round(speed, 3),
+                        "overflow": bool(overflow),
                         "voice": chosen_voice or engine,
                     }
                 )
@@ -1163,7 +1311,17 @@ class StudioStore:
                     else job.path
                 )
                 original = dubbing.load_original_stereo(source, ffmpeg_str)
-            track = dubbing.mix_timeline(placements, job.duration, original, duck)
+            track = dubbing.mix_timeline(
+                placements,
+                job.duration,
+                original,
+                duck,
+                sidechain=sidechain,
+            )
+            if loudnorm:
+                track = dubbing.normalize_loudness(track)
+            duration = round(len(track) / float(dubbing.SAMPLE_RATE), 2)
+            timing = dubbing.timing_report(meta, duration)
             self.dub_dir.mkdir(parents=True, exist_ok=True)
             wav_path = self.dub_dir / (job.id + ".wav")
             dubbing.write_wav(wav_path, track)
@@ -1175,10 +1333,13 @@ class StudioStore:
                 "mode": mode,
                 "duck": round(duck, 3),
                 "fit": fit,
+                "sidechain": sidechain,
+                "loudnorm": loudnorm,
                 "voice": default_voice,
                 "voices": voices,
                 "segments": meta,
-                "duration": round(len(track) / float(dubbing.SAMPLE_RATE), 2),
+                "timing": timing,
+                "duration": duration,
                 "created": time.time(),
             }
             if ffmpeg_str:
@@ -1188,7 +1349,12 @@ class StudioStore:
                     self._mark(job, "export", 88, "رندر ویدئوی دوبله‌شده…")
                     video_path = self.dub_dir / (job.id + ".mp4")
                     dubbing.render_video(
-                        Path(job.source), wav_path, video_path, ffmpeg_str
+                        Path(job.source),
+                        wav_path,
+                        video_path,
+                        ffmpeg_str,
+                        original_lang="und",
+                        dub_lang=job.target or "und",
                     )
                     result["video"] = str(video_path)
             with self._lock:
@@ -1263,7 +1429,7 @@ class StudioStore:
                     "start": round(float(entry.get("start") or 0.0), 2),
                     "end": round(float(entry.get("end") or 0.0), 2),
                     "speaker": entry.get("speaker") or None,
-                    "text": str(entry.get("text") or "").strip(),
+                    "text": textguard.guard_text(str(entry.get("text") or "")),
                 }
             )
         return [segment for segment in segments if segment["text"]]

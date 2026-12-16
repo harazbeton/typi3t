@@ -856,6 +856,8 @@ class WebShell:
             )
         if path == "/api/studio/export":
             return self._send_json(http, 200, self._studio_export(payload))
+        if path == "/api/studio/quality":
+            return self._send_json(http, 200, self._studio_quality(payload))
         if path == "/api/tools/install":
             started = tool_files.start_install()
             return self._send_json(
@@ -907,7 +909,9 @@ class WebShell:
         if job is None:
             raise StudioError("job not found")
         fmt = str(payload.get("format") or "txt").lower()
-        if fmt not in ("txt", "srt", "vtt", "json"):
+        if fmt in ("bilingual", "srt_bilingual"):
+            fmt = "srt_bilingual"
+        if fmt not in ("txt", "srt", "vtt", "json", "md", "docx", "srt_bilingual"):
             raise StudioError("unsupported export format: %s" % fmt)
         segments = self._clean_segments(payload.get("segments"))
         if not segments:
@@ -915,20 +919,32 @@ class WebShell:
         field_name = "translation" if str(payload.get("lang") or "") == "translation" else "text"
         if field_name == "translation" and not any(s["translation"] for s in segments):
             raise StudioError("ترجمه‌ای برای ذخیره وجود ندارد.")
-        suffix = ".fa." + fmt if field_name == "translation" else "." + fmt
+        if fmt == "srt_bilingual":
+            if not any(s["translation"] for s in segments):
+                raise StudioError("ترجمه‌ای برای زیرنویس دو‌زبانه وجود ندارد.")
+            suffix = ".bilingual.srt"
+            field_name = "text"
+        else:
+            suffix = ".fa." + fmt if field_name == "translation" else "." + fmt
         default = Path(job.name).with_suffix("").name + suffix
         filters = {
             "txt": [("متن ساده", "*.txt")],
             "srt": [("زیرنویس SubRip", "*.srt")],
             "vtt": [("زیرنویس WebVTT", "*.vtt")],
             "json": [("JSON", "*.json")],
+            "md": [("Markdown", "*.md")],
+            "docx": [("Word", "*.docx")],
+            "srt_bilingual": [("زیرنویس دو‌زبانه", "*.srt")],
         }[fmt]
         target = save_file(default, filters)
         if not target:
             return {"ok": True, "cancelled": True}
         content = export_content(fmt, job.name, segments, job.duration, field_name)
         try:
-            Path(target).write_text(content, encoding="utf-8")
+            if isinstance(content, (bytes, bytearray)):
+                Path(target).write_bytes(content)
+            else:
+                Path(target).write_text(content, encoding="utf-8")
         except OSError as exc:
             raise StudioError("ذخیره نشد: %s" % exc) from exc
         return {"ok": True, "path": target}
@@ -953,6 +969,7 @@ class WebShell:
             },
             current,
         )
+        glossary = payload.get("glossary")
         job = self.studio.start_translation(
             identifier,
             target,
@@ -960,6 +977,7 @@ class WebShell:
             settings=settings,
             store=self.translate,
             force=bool(payload.get("force")),
+            glossary=str(glossary) if glossary is not None else None,
         )
         if self.translate.settings.target != target:
             self.translate.settings.target = target
@@ -979,6 +997,33 @@ class WebShell:
                 return {"ok": True, "cancelled": True}
             folder = chosen
         return self.studio.export_all(job, segments, folder or None)
+
+    def _studio_quality(self, payload: dict) -> dict:
+        from . import subtitles
+
+        job = self.studio.get(str(payload.get("id") or ""))
+        if job is None:
+            raise StudioError("job not found")
+        segments = self._clean_segments(payload.get("segments"))
+        if not segments:
+            segments = [
+                {
+                    "start": float(segment.get("start") or 0.0),
+                    "end": float(segment.get("end") or 0.0),
+                    "speaker": segment.get("speaker") or None,
+                    "text": str(segment.get("text") or ""),
+                    "translation": str(segment.get("translation") or ""),
+                }
+                for segment in job.segments
+                if isinstance(segment, dict)
+            ]
+        field_name = (
+            "translation"
+            if str(payload.get("lang") or "") == "translation"
+            else "text"
+        )
+        report = subtitles.quality_report(segments, field_name)
+        return {"ok": True, "report": report}
 
     @staticmethod
     def _clean_segments(raw) -> list[dict]:
